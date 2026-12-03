@@ -33,22 +33,27 @@ const LB = {
   galgen: { n: 1, max: 1e5 }
 };
 const TOP = 100;
+const ACCT = /^\/api\/acct\/(check|register|login|me|save|logout|delete|reset)$/;
 
 async function api(request, env, url) {
   const p = url.pathname, ok = !!(env && env.HUB && env.ROOMS);
   if (p === '/api/health') return J({ ok });
   if (!ok) return J({ err: 'Online-Funktionen sind auf diesem Server noch nicht eingerichtet.' }, 503);
-  if (p === '/api/lb' || p === '/api/lb/champs') {
-    if (request.method !== 'GET' && request.method !== 'POST') return J({ err: 'Methode nicht erlaubt' }, 405);
+  if (p === '/api/lb' || p === '/api/lb/champs' || ACCT.test(p)) {
+    const mt = request.method;
+    if (mt !== 'GET' && mt !== 'POST' && mt !== 'PUT') return J({ err: 'Methode nicht erlaubt' }, 405);
     let body;
-    if (request.method === 'POST') {
+    if (mt !== 'GET') {
       body = await request.text();
-      if (body.length > 1000) return J({ err: 'Zu groß' }, 413);
+      if (body.length > (p.startsWith('/api/acct/') ? 80000 : 1000)) return J({ err: 'Zu groß' }, 413);
     }
     const hub = env.HUB.get(env.HUB.idFromName('global'));
     return hub.fetch('https://hub' + p + url.search, {
-      method: request.method, body,
-      headers: { 'content-type': 'application/json', 'x-ip': request.headers.get('cf-connecting-ip') || '' }
+      method: mt, body,
+      headers: {
+        'content-type': 'application/json', 'x-ip': request.headers.get('cf-connecting-ip') || '',
+        authorization: request.headers.get('authorization') || ''
+      }
     });
   }
   const m = p.match(/^\/api\/room\/([A-Za-z0-9]{6}|new)$/);
@@ -69,7 +74,40 @@ async function api(request, env, url) {
   return J({ err: 'Nicht gefunden' }, 404);
 }
 
-/* ===================== Ranglisten ===================== */
+/* ===================== Konten ===================== */
+/* Benutzername + Passwort, keine E-Mail. Passwörter: PBKDF2-SHA-256 (100.000 Runden,
+   mehr erlaubt Workers nicht) mit zufälligem Salt. Sitzungen: zufälliges Token, gespeichert
+   wird nur sein SHA-256. Wiederherstellung: einmaliger Code, der bei der Registrierung
+   angezeigt wird. */
+const USER_RE = /^[A-Za-z0-9ÄÖÜäöüß][A-Za-z0-9ÄÖÜäöüß_.-]{2,15}$/;
+const RESERVED = ['admin', 'administrator', 'moderator', 'mod', 'system', 'root', 'support', 'spielhalle', 'gast', 'guest', 'server', 'bot'];
+const ITER = 100000, TOKEN_DAYS = 180, MAX_TOKENS = 10, SAVE_MAX = 65536;
+const enc = new TextEncoder();
+const hex = buf => Array.from(new Uint8Array(buf), x => x.toString(16).padStart(2, '0')).join('');
+const randHex = n => hex(crypto.getRandomValues(new Uint8Array(n)));
+const sha = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
+async function pbkdf2(pw, saltHex, iter) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveBits']);
+  const salt = new Uint8Array(saltHex.match(/../g).map(x => parseInt(x, 16)));
+  return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter }, key, 256));
+}
+const same = (a, b) => { if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
+async function hashPw(pw) { const s = randHex(16); return { s, i: ITER, d: await pbkdf2(pw, s, ITER) }; }
+async function checkPw(pw, h) { return !!h && same(await pbkdf2(pw, h.s, h.i), h.d); }
+const DUMMY = { s: '00112233445566778899aabbccddeeff', i: ITER, d: '' };
+function newRecovery() {
+  const r = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(r, x => CODE_CH[x % 32]).join('').replace(/(.{4})(?!$)/g, '$1-');
+}
+const normRecovery = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const pwErr = p => typeof p !== 'string' || p.length < 8 ? 'Das Passwort braucht mindestens 8 Zeichen.' : p.length > 128 ? 'Das Passwort ist zu lang (höchstens 128 Zeichen).' : '';
+function cleanSave(sv) {
+  if (sv == null) return null;
+  if (typeof sv !== 'object' || Array.isArray(sv)) return undefined;
+  return JSON.stringify(sv).length > SAVE_MAX ? undefined : sv;
+}
+
+/* ===================== Ranglisten + Konten (ein globales Objekt) ===================== */
 class Hub {
   constructor(state) {
     this.state = state;
@@ -81,19 +119,135 @@ class Hub {
     if (!b) { b = (await this.state.storage.get('b:' + k)) || []; this.boards.set(k, b); }
     return b;
   }
-  limited(key, max) {
-    const now = Date.now(), h = (this.hits.get(key) || []).filter(t => now - t < 60000);
+  limited(key, max, win = 60000) {
+    const now = Date.now(), h = (this.hits.get(key) || []).filter(t => now - t < win);
     h.push(now); this.hits.set(key, h);
     if (this.hits.size > 5000) this.hits.clear();
     return h.length > max;
   }
+  /* angemeldet? → { k, a, th } */
+  async auth(req) {
+    const m = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.get('authorization') || '');
+    if (!m) return null;
+    const th = await sha(m[1]), S = this.state.storage, t = await S.get('t:' + th);
+    if (!t || t.exp < Date.now()) { if (t) await S.delete('t:' + th); return null; }
+    const a = await S.get('a:' + t.k);
+    if (!a || !a.tk.includes(th)) { await S.delete('t:' + th); return null; }
+    if (t.exp - Date.now() < (TOKEN_DAYS - 30) * 864e5) { t.exp = Date.now() + TOKEN_DAYS * 864e5; await S.put('t:' + th, t); }
+    return { k: t.k, a, th };
+  }
+  /* Token erzeugen (Krypto zuerst, damit danach nur noch Speicherzugriffe folgen –
+     so kann keine andere Anfrage zwischen Lesen und Schreiben des Kontos dazwischenkommen) */
+  async mkTok() { const tok = randHex(32); return { tok, th: await sha(tok) }; }
+  async attach(k, a, th) {
+    const S = this.state.storage;
+    a.tk.push(th);
+    while (a.tk.length > MAX_TOKENS) await S.delete('t:' + a.tk.shift());
+    await S.put('t:' + th, { k, exp: Date.now() + TOKEN_DAYS * 864e5 });
+  }
+  async dropTokens(a) { for (const th of a.tk) await this.state.storage.delete('t:' + th); a.tk = []; }
+  async acct(req, op) {
+    const S = this.state.storage, ip = 'ip:' + (req.headers.get('x-ip') || '?');
+    if (op === 'check') {
+      if (this.limited('chk:' + ip, 60)) return J({ err: 'Zu viele Anfragen – kurz warten.' }, 429);
+      const u = new URL(req.url).searchParams.get('u') || '', k = u.toLowerCase();
+      const valid = USER_RE.test(u) && !RESERVED.includes(k);
+      return J({ valid, taken: valid ? !!(await S.get('a:' + k)) : false });
+    }
+    if (op === 'me') {
+      const A = await this.auth(req);
+      if (!A) return J({ err: 'Bitte neu anmelden.' }, 401);
+      const sv = await S.get('s:' + A.k);
+      return J({ u: A.a.u, uid: A.a.uid, c: A.a.c, save: sv ? sv.save : null, at: sv ? sv.at : 0 });
+    }
+    if (req.method === 'GET') return J({ err: 'Methode nicht erlaubt' }, 405);
+    let d;
+    try { d = JSON.parse((await req.text()) || '{}'); } catch (e) { return J({ err: 'Ungültige Daten' }, 400); }
+    if (!d || typeof d !== 'object') return J({ err: 'Ungültige Daten' }, 400);
+
+    if (op === 'register') {
+      const u = String(d.u || ''), k = u.toLowerCase();
+      if (!USER_RE.test(u)) return J({ err: 'Benutzername: 3–16 Zeichen, nur Buchstaben, Ziffern und _ . -' }, 400);
+      if (RESERVED.includes(k)) return J({ err: 'Dieser Name ist reserviert.' }, 409);
+      const pe = pwErr(d.p); if (pe) return J({ err: pe }, 400);
+      if (String(d.p).toLowerCase() === k) return J({ err: 'Das Passwort darf nicht der Benutzername sein.' }, 400);
+      const save = cleanSave(d.save); if (save === undefined) return J({ err: 'Spielstand ist zu groß.' }, 413);
+      if (this.limited('reg:' + ip, 5, 3600000)) return J({ err: 'Zu viele neue Konten von hier – bitte später nochmal.' }, 429);
+      if (await S.get('a:' + k)) return J({ err: 'Der Name ist schon vergeben.' }, 409);
+      const code = newRecovery(), h = await hashPw(d.p), rh = await sha(normRecovery(code));
+      const T = await this.mkTok();
+      /* ab hier nur noch Speicherzugriffe: prüfen und schreiben am Stück */
+      let uid = cleanUid(d.uid);
+      if (uid.length < 12 || await S.get('u:' + uid)) uid = randHex(12);
+      if (await S.get('a:' + k)) return J({ err: 'Der Name ist schon vergeben.' }, 409);
+      const a = { u, h, rh, uid, c: Date.now(), tk: [] };
+      await this.attach(k, a, T.th);
+      const tok = T.tok;
+      await S.put({ ['a:' + k]: a, ['u:' + uid]: k });
+      const at = save ? Date.now() : 0;
+      if (save) await S.put('s:' + k, { save, at });
+      return J({ token: tok, u, uid, code, c: a.c, at });
+    }
+    if (op === 'login' || op === 'reset') {
+      const u = String(d.u || '').trim(), k = u.toLowerCase();
+      if (this.limited('login:' + ip, 20, 600000) || this.limited('login:u:' + k, 10, 600000)) return J({ err: 'Zu viele Versuche – warte ein paar Minuten.' }, 429);
+      if (op === 'reset') { const pe = pwErr(d.p); if (pe) return J({ err: pe }, 400); }
+      const a = USER_RE.test(u) ? await S.get('a:' + k) : null;
+      let ok;
+      if (op === 'login') ok = await checkPw(String(d.p || ''), a ? a.h : DUMMY) && !!a;
+      else ok = !!a && same(await sha(normRecovery(d.code)), a.rh);
+      if (!ok) return J({ err: op === 'login' ? 'Benutzername oder Passwort stimmt nicht.' : 'Benutzername oder Wiederherstellungscode stimmt nicht.' }, 401);
+      let code, h, rh;
+      if (op === 'reset') { h = await hashPw(d.p); code = newRecovery(); rh = await sha(normRecovery(code)); }
+      const T = await this.mkTok();
+      /* ab hier nur noch Speicherzugriffe */
+      const cur = await S.get('a:' + k); if (!cur) return J({ err: 'Konto nicht gefunden.' }, 404);
+      if (op === 'reset') { await this.dropTokens(cur); cur.h = h; cur.rh = rh; }
+      await this.attach(k, cur, T.th); await S.put('a:' + k, cur);
+      const sv = await S.get('s:' + k);
+      return J({ token: T.tok, u: cur.u, uid: cur.uid, code, c: cur.c, save: sv ? sv.save : null, at: sv ? sv.at : 0 });
+    }
+    const A = await this.auth(req);
+    if (!A) return J({ err: 'Bitte neu anmelden.' }, 401);
+    if (op === 'save') {
+      if (req.method !== 'PUT') return J({ err: 'Methode nicht erlaubt' }, 405);
+      if (this.limited('save:' + A.k, 30)) return J({ err: 'Zu oft gespeichert – kurz warten.' }, 429);
+      const save = cleanSave(d.save);
+      if (!save) return J({ err: 'Spielstand ist zu groß oder leer.' }, 413);
+      /* Ein anderes Gerät hat inzwischen gespeichert: erst dessen Stand einmischen */
+      const cur = await S.get('s:' + A.k);
+      if (cur && typeof d.base === 'number' && cur.at > d.base) return J({ conflict: true, save: cur.save, at: cur.at });
+      const at = Math.max(Date.now(), cur ? cur.at + 1 : 0);
+      await S.put('s:' + A.k, { save, at });
+      return J({ ok: true, at });
+    }
+    if (op === 'logout') {
+      A.a.tk = A.a.tk.filter(x => x !== A.th);
+      await S.delete('t:' + A.th); await S.put('a:' + A.k, A.a);
+      return J({ ok: true });
+    }
+    if (op === 'delete') {
+      if (this.limited('login:u:' + A.k, 10, 600000)) return J({ err: 'Zu viele Versuche – warte ein paar Minuten.' }, 429);
+      if (!(await checkPw(String(d.p || ''), A.a.h))) return J({ err: 'Das Passwort stimmt nicht.' }, 403);
+      const a = await S.get('a:' + A.k); if (!a) return J({ ok: true });
+      await this.dropTokens(a);
+      await S.delete(['a:' + A.k, 's:' + A.k, 'u:' + a.uid]);
+      for (const g of Object.keys(LB)) for (let l = 0; l < LB[g].n; l++) {
+        const key = g + ':' + l, b = await this.board(key), i = b.findIndex(e => e.u === a.uid);
+        if (i >= 0) { b.splice(i, 1); await S.put('b:' + key, b); }
+      }
+      return J({ ok: true });
+    }
+    return J({ err: 'Nicht gefunden' }, 404);
+  }
   async fetch(req) {
     const url = new URL(req.url), q = url.searchParams;
+    if (url.pathname.startsWith('/api/acct/')) return this.acct(req, url.pathname.slice(10));
     if (url.pathname === '/api/lb/champs') {
       const out = {};
       for (const g of Object.keys(LB)) for (let l = 0; l < LB[g].n; l++) {
         const b = await this.board(g + ':' + l);
-        if (b[0]) out[g + ':' + l] = { n: b[0].n, v: b[0].v, c: b.length };
+        if (b[0]) out[g + ':' + l] = { n: b[0].n, v: b[0].v, c: b.length, ac: b[0].ac || undefined };
       }
       return J({ champs: out });
     }
@@ -105,26 +259,42 @@ class Hub {
         mi = u ? b.findIndex(e => e.u === u) : -1;
       return J({
         g, l, lo: !!L.lo, total: b.length,
-        top: b.slice(0, n).map((e, i) => ({ r: i + 1, n: e.n, v: e.v, t: e.t, me: e.u === u || undefined })),
+        top: b.slice(0, n).map((e, i) => ({ r: i + 1, n: e.n, v: e.v, t: e.t, ac: e.ac || undefined, me: e.u === u || undefined })),
         me: mi < 0 ? null : { r: mi + 1, v: b[mi].v, n: b[mi].n }
       });
     }
+    if (req.method !== 'POST') return J({ err: 'Methode nicht erlaubt' }, 405);
     let d;
     try { d = JSON.parse(await req.text()); } catch (e) { return J({ err: 'Ungültige Daten' }, 400); }
     const L = LB[d && d.g];
     if (!L) return J({ err: 'Unbekanntes Spiel' }, 400);
-    const u = cleanUid(d.u), name = cleanName(d.n), l = d.l | 0, v = Math.round(+d.v);
+    let u = cleanUid(d.u), name = cleanName(d.n), ac = 0;
+    const l = d.l | 0, v = Math.round(+d.v);
+    /* angemeldet: Name und Kennung kommen vom Konto */
+    if (req.headers.get('authorization')) {
+      const A = await this.auth(req);
+      if (!A) return J({ err: 'Bitte neu anmelden.', relogin: true }, 401);
+      u = A.a.uid; name = A.a.u; ac = 1;
+    }
     if (u.length < 8) return J({ err: 'Ungültige Kennung' }, 400);
     if (Array.from(name).length < 2) return J({ err: 'Der Name braucht mindestens 2 Zeichen.' }, 400);
     if (l < 0 || l >= L.n || !Number.isFinite(v) || v < (L.min || 1) || v > L.max) return J({ err: 'Wert nicht plausibel' }, 422);
     if (this.limited('ip:' + (req.headers.get('x-ip') || '?'), 80) || this.limited('u:' + u, 40)) return J({ err: 'Zu viele Einträge – kurz warten.' }, 429);
+    /* Gäste dürfen keinen Namen benutzen, der einem Konto gehört */
+    if (!ac) {
+      if (await this.state.storage.get('u:' + u)) return J({ err: 'Bitte neu anmelden.', relogin: true }, 401);
+      const owner = await this.state.storage.get('a:' + name.toLowerCase());
+      if (owner && owner.uid !== u) return J({ err: 'Der Name „' + owner.u + '“ gehört zu einem Konto.', taken: true }, 409);
+    }
     const k = d.g + ':' + l, b = await this.board(k), better = (a, c) => L.lo ? a < c : a > c;
     let e = b.find(x => x.u === u), changed = false;
     if (e) {
       if (e.n !== name) { e.n = name; changed = true; }
+      if ((e.ac || 0) !== ac) { if (ac) e.ac = 1; else delete e.ac; changed = true; }
       if (better(v, e.v)) { e.v = v; e.t = Date.now(); changed = true; }
     } else if (b.length < TOP || better(v, b[b.length - 1].v)) {
       e = { u, n: name, v, t: Date.now() };
+      if (ac) e.ac = 1;
       b.push(e); changed = true;
     }
     if (changed) {

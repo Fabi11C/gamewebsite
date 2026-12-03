@@ -5,8 +5,9 @@
 - **Spiele:** Würfelsprung (Ein-Knopf-Läufer), Quiz-Duell gegen Bots, Reaktionstest, Nachtdrift (3D und Vollbild), Poker gegen Bots, Casino (Blackjack, Automat, Roulette, Hoch/Tief, Würfel), Snake, 2048 (3×3, 4×4, 5×5), Minesweeper, Memory, Tic-Tac-Toe, Schiffe versenken, Vier gewinnt, Galgenmännchen.
 - **Plattform:** XP und Level mit Titeln, 28 Erfolge, drei Tagesaufgaben pro Tag (für alle gleich), Tagesbonus mit Serie, Favoriten, Kategorien, Profil mit Spitzname und Avatar, dunkles Gaming-Design als Standard (Hell und Auto bleiben wählbar).
 - **Online:** weltweite Rangliste (Bestwerte je Spiel und Stufe plus Spieler-Level) und Mehrspieler-Räume mit Einladungscode für bis zu 8 Spieler: Zeichnen & Raten, Quiz-Duell, Tic-Tac-Toe und Vier gewinnt.
+- **Konten (freiwillig):** Knopf oben rechts auf der Startseite. Registrierung nur mit Benutzername und Passwort, keine E-Mail. Der Fortschritt (XP, Erfolge, Rekorde, Tagesserie, Spielgeld) wird automatisch synchronisiert und auf anderen Geräten zusammengeführt (es zählt jeweils der bessere Wert). Der Name ist in der Rangliste geschützt und bekommt einen ✓. Für vergessene Passwörter gibt es einen einmalig angezeigten Wiederherstellungscode. Abmelden sichert den Stand und leert das Gerät (gut für geteilte Rechner).
 
-Fortschritt, Rekorde und Spielgeld bleiben im `localStorage` des Geräts. Nur Rangliste und Räume laufen über den Server (Cloudflare Durable Objects). Ohne Server funktioniert alles andere weiter, auch offline.
+Ohne Konto bleiben Fortschritt, Rekorde und Spielgeld im `localStorage` des Geräts. Rangliste, Räume und Konten laufen über den Server (Cloudflare Durable Objects). Ohne Server funktioniert alles andere weiter, auch offline.
 
 **Nur Spielgeld:** Casino und Poker nutzen ein gemeinsames Konto mit Fantasie-Chips (Start 1.000, Nachschub per Knopf, Tagesbonus). Es gibt nichts zu kaufen und nichts auszuzahlen.
 
@@ -15,7 +16,7 @@ Fortschritt, Rekorde und Spielgeld bleiben im `localStorage` des Geräts. Nur Ra
 | Pfad | Inhalt |
 |---|---|
 | `src/index.html` | Die komplette Seite (HTML, CSS, alle Spiele, Profil, Rangliste, Räume) – **hier wird bearbeitet** |
-| `src/server.js` | Server-Teil: `/api/…`, Durable Objects `Hub` (Rangliste) und `Room` (Mehrspieler) |
+| `src/server.js` | Server-Teil: `/api/…`, Durable Objects `Hub` (Rangliste und Konten) und `Room` (Mehrspieler) |
 | `src/quiz.json` | Fragen für das Quiz-Duell (Kategorie, Frage, richtige Antwort zuerst + drei falsche) |
 | `src/sw.js` | Service Worker für Offline-Nutzung (Netzwerk zuerst, Cache nur ohne Verbindung) |
 | `src/icon.svg`, `assets/icon-*.png` | App-Icon (`node tools/icons.mjs`) |
@@ -62,8 +63,17 @@ Zurückrollen: im Dashboard unter „Deployments“ die alte Version wählen (od
 | `GET /api/lb/champs` | Platz 1 aller Ranglisten |
 | `GET /api/room/new?game=draw` | WebSocket: neuen Raum anlegen (Code wird vom Server vergeben) |
 | `GET /api/room/ABC234` | WebSocket: Raum beitreten |
+| `GET /api/acct/check?u=Name` | Ist der Benutzername frei? |
+| `POST /api/acct/register` | Konto anlegen: `{u, p, uid, save}` → Token und Wiederherstellungscode |
+| `POST /api/acct/login` | Anmelden: `{u, p}` → Token und gespeicherter Stand |
+| `GET /api/acct/me` | Eigener Stand (mit `Authorization: Bearer <Token>`) |
+| `PUT /api/acct/save` | Stand sichern: `{save, base}` – war ein anderes Gerät schneller, kommt dessen Stand zum Zusammenführen zurück |
+| `POST /api/acct/reset` | Neues Passwort mit Wiederherstellungscode: `{u, code, p}` |
+| `POST /api/acct/logout`, `POST /api/acct/delete` | Abmelden bzw. Konto samt Ranglisten-Einträgen löschen (`{p}`) |
 
-Gespeichert werden nur Spitzname, Bestwert, Datum und eine zufällige Geräte-Kennung (die nie ausgeliefert wird). Räume halten nichts dauerhaft fest und verfallen, sobald alle gegangen sind. Da die Spiele im Browser laufen, lassen sich Ranglisten-Werte grundsätzlich fälschen; die Grenzen im Server fangen nur offensichtlich unmögliche Werte ab.
+**Konten:** Passwörter werden mit PBKDF2-SHA-256 (100.000 Runden, zufälliges Salt) gespeichert, Sitzungs-Token und Wiederherstellungscode nur als SHA-256-Hash. Token gelten 180 Tage, höchstens 10 Geräte gleichzeitig. Registrierung (5 pro Stunde und IP) und Anmeldung (20 Versuche pro 10 Minuten und IP, 10 pro Name) sind begrenzt. Es wird keine E-Mail-Adresse gespeichert.
+
+Gespeichert werden nur Spitzname, Bestwert, Datum und eine zufällige Geräte-Kennung (die nie ausgeliefert wird), bei Konten zusätzlich der Passwort-Hash und der Spielstand. Räume halten nichts dauerhaft fest und verfallen, sobald alle gegangen sind. Da die Spiele im Browser laufen, lassen sich Ranglisten-Werte grundsätzlich fälschen; die Grenzen im Server fangen nur offensichtlich unmögliche Werte ab.
 
 ## Was der Worker ausliefert
 
