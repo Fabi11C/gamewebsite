@@ -1,0 +1,492 @@
+/* ---------- Spielhalle-Server: globale Rangliste + Mehrspieler-Räume ----------
+   Läuft im selben Worker wie die Seite. Benötigt zwei Durable-Object-Bindungen
+   (HUB → Hub, ROOMS → Room, siehe wrangler.toml). Fehlen sie, antwortet /api mit 503
+   und die Seite funktioniert weiter – nur eben ohne Online-Funktionen. */
+
+const J = (o, status = 200) => new Response(JSON.stringify(o), {
+  status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...SEC }
+});
+const clip = (s, n) => Array.from(String(s == null ? '' : s)).slice(0, n).join('');
+/* Namen: Steuer-, Richtungs- und unsichtbare Zeichen raus, Leerraum zusammenfassen */
+const cleanName = s => clip(String(s == null ? '' : s).normalize('NFC')
+  .replace(/[\u0000-\u001f\u007f-\u009f­​-‏‪-‮⁠-⁯﻿<>]/g, '')
+  .replace(/\s+/g, ' ').trim(), 16).trim();
+const cleanUid = s => String(s || '').replace(/[^a-z0-9]/gi, '').slice(0, 32);
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+/* Ranglisten: n = Anzahl Stufen, lo = kleiner ist besser, min/max = Plausibilitätsgrenzen */
+const LB = {
+  xp: { n: 1, max: 1e8 },
+  drift: { n: 1, max: 1e5 },
+  sprung: { n: 1, max: 1e6 },
+  reaktion: { n: 1, lo: 1, min: 100, max: 2000 },
+  quiz: { n: 1, max: 10000 },
+  poker: { n: 1, max: 1e9 },
+  casino: { n: 1, max: 1e9 },
+  snake: { n: 3, max: 1e4 },
+  '2048': { n: 3, max: 1e7 },
+  minesweeper: { n: 3, lo: 1, min: 1, max: 9999 },
+  memory: { n: 1, lo: 1, min: 8, max: 999 },
+  tictactoe: { n: 1, max: 1e5 },
+  schiffe: { n: 3, lo: 1, min: 17, max: 100 },
+  viergewinnt: { n: 3, lo: 1, min: 4, max: 21 },
+  galgen: { n: 1, max: 1e5 }
+};
+const TOP = 100;
+
+async function api(request, env, url) {
+  const p = url.pathname, ok = !!(env && env.HUB && env.ROOMS);
+  if (p === '/api/health') return J({ ok });
+  if (!ok) return J({ err: 'Online-Funktionen sind auf diesem Server noch nicht eingerichtet.' }, 503);
+  if (p === '/api/lb' || p === '/api/lb/champs') {
+    if (request.method !== 'GET' && request.method !== 'POST') return J({ err: 'Methode nicht erlaubt' }, 405);
+    let body;
+    if (request.method === 'POST') {
+      body = await request.text();
+      if (body.length > 1000) return J({ err: 'Zu groß' }, 413);
+    }
+    const hub = env.HUB.get(env.HUB.idFromName('global'));
+    return hub.fetch('https://hub' + p + url.search, {
+      method: request.method, body,
+      headers: { 'content-type': 'application/json', 'x-ip': request.headers.get('cf-connecting-ip') || '' }
+    });
+  }
+  const m = p.match(/^\/api\/room\/([A-Za-z0-9]{6}|new)$/);
+  if (m) {
+    if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return J({ err: 'WebSocket erwartet' }, 426);
+    const q = new URLSearchParams(url.search);
+    let code = m[1].toUpperCase();
+    if (code === 'NEW') {
+      const g = q.get('game');
+      if (!ROOM_GAMES.includes(g)) return J({ err: 'Unbekanntes Spiel' }, 400);
+      code = newCode();
+      q.set('create', g);
+    } else q.delete('create');
+    q.set('code', code);
+    const room = env.ROOMS.get(env.ROOMS.idFromName(code));
+    return room.fetch(new Request('https://room/ws?' + q, request));
+  }
+  return J({ err: 'Nicht gefunden' }, 404);
+}
+
+/* ===================== Ranglisten ===================== */
+class Hub {
+  constructor(state) {
+    this.state = state;
+    this.boards = new Map();
+    this.hits = new Map();
+  }
+  async board(k) {
+    let b = this.boards.get(k);
+    if (!b) { b = (await this.state.storage.get('b:' + k)) || []; this.boards.set(k, b); }
+    return b;
+  }
+  limited(key, max) {
+    const now = Date.now(), h = (this.hits.get(key) || []).filter(t => now - t < 60000);
+    h.push(now); this.hits.set(key, h);
+    if (this.hits.size > 5000) this.hits.clear();
+    return h.length > max;
+  }
+  async fetch(req) {
+    const url = new URL(req.url), q = url.searchParams;
+    if (url.pathname === '/api/lb/champs') {
+      const out = {};
+      for (const g of Object.keys(LB)) for (let l = 0; l < LB[g].n; l++) {
+        const b = await this.board(g + ':' + l);
+        if (b[0]) out[g + ':' + l] = { n: b[0].n, v: b[0].v, c: b.length };
+      }
+      return J({ champs: out });
+    }
+    if (req.method === 'GET') {
+      const g = q.get('g'), L = LB[g];
+      if (!L) return J({ err: 'Unbekanntes Spiel' }, 400);
+      const l = Math.min(L.n - 1, Math.max(0, q.get('l') | 0)), u = cleanUid(q.get('u')),
+        n = Math.min(TOP, Math.max(1, q.get('n') | 0 || 25)), b = await this.board(g + ':' + l),
+        mi = u ? b.findIndex(e => e.u === u) : -1;
+      return J({
+        g, l, lo: !!L.lo, total: b.length,
+        top: b.slice(0, n).map((e, i) => ({ r: i + 1, n: e.n, v: e.v, t: e.t, me: e.u === u || undefined })),
+        me: mi < 0 ? null : { r: mi + 1, v: b[mi].v, n: b[mi].n }
+      });
+    }
+    let d;
+    try { d = JSON.parse(await req.text()); } catch (e) { return J({ err: 'Ungültige Daten' }, 400); }
+    const L = LB[d && d.g];
+    if (!L) return J({ err: 'Unbekanntes Spiel' }, 400);
+    const u = cleanUid(d.u), name = cleanName(d.n), l = d.l | 0, v = Math.round(+d.v);
+    if (u.length < 8) return J({ err: 'Ungültige Kennung' }, 400);
+    if (Array.from(name).length < 2) return J({ err: 'Der Name braucht mindestens 2 Zeichen.' }, 400);
+    if (l < 0 || l >= L.n || !Number.isFinite(v) || v < (L.min || 1) || v > L.max) return J({ err: 'Wert nicht plausibel' }, 422);
+    if (this.limited('ip:' + (req.headers.get('x-ip') || '?'), 80) || this.limited('u:' + u, 40)) return J({ err: 'Zu viele Einträge – kurz warten.' }, 429);
+    const k = d.g + ':' + l, b = await this.board(k), better = (a, c) => L.lo ? a < c : a > c;
+    let e = b.find(x => x.u === u), changed = false;
+    if (e) {
+      if (e.n !== name) { e.n = name; changed = true; }
+      if (better(v, e.v)) { e.v = v; e.t = Date.now(); changed = true; }
+    } else if (b.length < TOP || better(v, b[b.length - 1].v)) {
+      e = { u, n: name, v, t: Date.now() };
+      b.push(e); changed = true;
+    }
+    if (changed) {
+      b.sort((a, c) => L.lo ? a.v - c.v || a.t - c.t : c.v - a.v || a.t - c.t);
+      if (b.length > TOP) b.length = TOP;
+      await this.state.storage.put('b:' + k, b);
+    }
+    const r = b.findIndex(x => x.u === u);
+    return J({ ok: true, rank: r < 0 ? null : r + 1, best: r < 0 ? null : b[r].v, total: b.length });
+  }
+}
+
+/* ===================== Mehrspieler-Räume ===================== */
+const ROOM_GAMES = ['ttt', 'four', 'draw', 'quiz'];
+const NEED = { ttt: 2, four: 2, draw: 2, quiz: 1 };
+const CODE_CH = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newCode() {
+  const r = crypto.getRandomValues(new Uint8Array(6));
+  return Array.from(r, x => CODE_CH[x % 32]).join('');
+}
+const norm = s => String(s).toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss').replace(/[^a-z]/g, '');
+function lev(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return 2;
+  let p = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const c = [i];
+    for (let j = 1; j <= b.length; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    p = c;
+  }
+  return p[b.length];
+}
+const T3 = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+function four4(b, i) {
+  const r = Math.floor(i / 7), c = i % 7, s = b[i];
+  for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+    const line = [i];
+    for (const k of [1, -1]) {
+      let rr = r + dr * k, cc = c + dc * k;
+      while (rr >= 0 && rr < 6 && cc >= 0 && cc < 7 && b[rr * 7 + cc] === s) { line.push(rr * 7 + cc); rr += dr * k; cc += dc * k; }
+    }
+    if (line.length >= 4) return line;
+  }
+  return null;
+}
+const WORDS = ('Haus Baum Sonne Mond Stern Auto Fahrrad Hund Katze Fisch Vogel Blume Apfel Banane Birne Kirsche Erdbeere Ananas Karotte Pilz ' +
+  'Brille Hut Schuh Socke Hose Krone Schlüssel Tür Fenster Leiter Brücke Burg Zelt Schiff Boot Flugzeug Rakete Zug Bus Traktor ' +
+  'Luftballon Drache Regenschirm Wolke Regenbogen Blitz Schneemann Tannenbaum Geschenk Kerze Torte Eis Pizza Brezel Tasse Flasche ' +
+  'Gabel Löffel Topf Lampe Uhr Wecker Telefon Handy Computer Fernseher Kamera Gitarre Trommel Klavier Glocke Fußball Würfel Herz ' +
+  'Buch Stift Schere Brief Koffer Rucksack Zahnbürste Bett Stuhl Tisch Sofa Badewanne Spinne Schnecke Schmetterling Biene ' +
+  'Marienkäfer Schlange Frosch Ente Huhn Ei Pferd Kuh Schwein Schaf Elefant Giraffe Löwe Affe Hase Maus Igel Eule Pinguin Wal ' +
+  'Hai Krake Krokodil Dinosaurier Einhorn Gespenst Roboter Pirat König Zauberer Ritter Hexe Insel Vulkan Berg Wasserfall Strand ' +
+  'Leuchtturm Anker Kaktus Palme Blatt Feuer Schneeflocke Mund Auge Nase Ohr Hand Fuß Zahn Skelett Muschel Seestern Pyramide ' +
+  'Ampel Zaun Briefkasten Schaukel Rutsche Riesenrad Kürbis Zitrone Hamburger Pommes Sandwich Lolli Bleistift Laptop Kopfhörer ' +
+  'Mikrofon Fernglas Lupe Kompass Landkarte Schatzkiste Pfeil Bogen Schwert Schild Fackel Iglu Kirche Turm Mühle Windrad Kran ' +
+  'Bagger Feuerwehrauto Hubschrauber Ufo Planet Astronaut Kaninchen Hamster Papagei Qualle Tintenfisch Seepferdchen Bär Fuchs ' +
+  'Wolf Zebra Kamel Nashorn Koala Panda Flamingo Storch Biber Waschbär Raupe Ameise Spinnennetz Sonnenblume Rose Tulpe Pilz').split(' ')
+  .filter((w, i, a) => a.indexOf(w) === i);
+
+class Room {
+  constructor(state) {
+    this.state = state;
+    this.reset();
+  }
+  reset() {
+    for (const p of this.players || []) { const w = p.ws; p.ws = null; if (w) try { w.close(4002, 'Raum geschlossen'); } catch (e) {} }
+    clearInterval(this.iv); clearInterval(this.idleIv); clearTimeout(this.emptyT);
+    Object.assign(this, { code: '', game: '', players: [], host: '', phase: 'lobby', g: null, n: 0, iv: 0, idleIv: 0, emptyT: 0, strokes: [], pts: 0, starter: 1, act: Date.now() });
+  }
+  async fetch(req) {
+    const q = new URL(req.url).searchParams;
+    if ((req.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return new Response('WebSocket erwartet', { status: 426 });
+    const [client, ws] = Object.values(new WebSocketPair());
+    ws.accept();
+    const res = new Response(null, { status: 101, webSocket: client });
+    const fail = m => { try { ws.send(JSON.stringify({ t: 'err', m, fatal: 1 })); ws.close(4004, 'Abgelehnt'); } catch (e) {} return res; };
+    const create = q.get('create'), uid = cleanUid(q.get('uid'));
+    if (create) {
+      if (this.game) return fail('Der Code ist zufällig schon vergeben – bitte nochmal versuchen.');
+      if (!ROOM_GAMES.includes(create)) return fail('Unbekanntes Spiel.');
+      this.reset();
+      this.game = create; this.code = q.get('code') || '';
+      this.idleIv = setInterval(() => { if (Date.now() - this.act > 30 * 60e3) this.reset(); }, 60e3);
+    } else if (!this.game) return fail('Raum nicht gefunden. Stimmt der Code? Räume verfallen, wenn alle gegangen sind.');
+    clearTimeout(this.emptyT);
+    let p = uid && this.players.find(x => x.uid === uid);
+    if (p) {
+      if (p.ws) { const o = p.ws; p.ws = null; try { o.send(JSON.stringify({ t: 'err', m: 'Du bist diesem Raum in einem anderen Fenster beigetreten.', fatal: 1 })); o.close(4001, 'Anderes Fenster'); } catch (e) {} }
+    } else {
+      if (this.players.length >= 8) return fail('Der Raum ist voll (höchstens 8 Spieler).');
+      p = { id: 'p' + (++this.n), uid: uid || 'x' + this.n, name: '', score: 0, ws: null, tk: 40, tt: Date.now() };
+      this.players.push(p);
+    }
+    let nm = cleanName(q.get('name'));
+    if (Array.from(nm).length < 2) nm = 'Gast ' + p.id.slice(1);
+    const taken = s => this.players.some(x => x !== p && x.name.toLowerCase() === s.toLowerCase());
+    for (let i = 2, b = nm; taken(nm); i++) nm = clip(b, 13) + ' ' + i;
+    p.name = nm;
+    p.ws = ws;
+    this.act = Date.now();
+    if (this.phase === 'play' && (this.game === 'draw' || this.game === 'quiz') && this.online().length === 1) this.tickOn();
+    if (!this.on(this.host)) this.host = p.id;
+    ws.addEventListener('message', e => this.msg(p, ws, e.data));
+    const bye = () => this.leave(p, ws);
+    ws.addEventListener('close', bye);
+    ws.addEventListener('error', bye);
+    this.feed({ k: 'sys', m: p.name + ' ist dabei' });
+    this.push();
+    if (this.strokes.length) this.send(p, { t: 'strokes', list: this.strokes });
+    return res;
+  }
+  on(id) { const p = this.players.find(x => x.id === id); return p && p.ws ? p : null; }
+  online() { return this.players.filter(p => p.ws); }
+  send(p, o) { if (p.ws) try { p.ws.send(typeof o === 'string' ? o : JSON.stringify(o)); } catch (e) {} }
+  all(o, skip) { const s = JSON.stringify(o); for (const p of this.players) if (p !== skip) this.send(p, s); }
+  feed(f) { this.all({ t: 'feed', ...f }); }
+  push() { const now = Date.now(); for (const p of this.players) if (p.ws) this.send(p, this.view(p, now)); }
+  view(p, now) {
+    return {
+      t: 'st', code: this.code, game: this.game, phase: this.phase, host: this.host, you: p.id, now,
+      ps: this.players.map(x => ({ id: x.id, n: x.name, s: x.score, on: !!x.ws })),
+      g: this.g ? this['v_' + this.game](p) : null
+    };
+  }
+  leave(p, ws) {
+    if (p.ws !== ws) return;
+    p.ws = null;
+    if (this.phase === 'lobby') this.players = this.players.filter(x => x !== p);
+    this.feed({ k: 'sys', m: p.name + ' ist gegangen' });
+    if (this.host === p.id) { const h = this.online()[0]; this.host = h ? h.id : ''; }
+    if (this.phase === 'play' && this['l_' + this.game]) this['l_' + this.game](p);
+    if (!this.online().length) {
+      clearInterval(this.iv);
+      this.emptyT = setTimeout(() => { if (!this.online().length) this.reset(); }, 90e3);
+      return;
+    }
+    this.push();
+  }
+  msg(p, ws, data) {
+    if (p.ws !== ws || typeof data !== 'string' || data.length > 12000) return;
+    const now = Date.now();
+    p.tk = Math.min(40, p.tk + (now - p.tt) * .04); p.tt = now;
+    if (p.tk < 1) return;
+    p.tk--;
+    let m;
+    try { m = JSON.parse(data); } catch (e) { return; }
+    if (!m || typeof m.t !== 'string') return;
+    this.act = now;
+    if (m.t === 'start') return this.start(p, m.g);
+    if (m.t === 'lobby') {
+      if (p.id !== this.host) return;
+      clearInterval(this.iv);
+      this.phase = 'lobby'; this.g = null; this.strokes = [];
+      this.players = this.players.filter(x => x.ws);
+      this.all({ t: 'clr' });
+      return this.push();
+    }
+    if (m.t === 'emo') return this.all({ t: 'emo', who: p.id, e: Math.abs(m.e | 0) % 8 });
+    if (m.t === 'ping') return this.send(p, { t: 'pong', now });
+    if (this.phase === 'play' && this.g) { const f = this['m_' + this.game]; if (f) f.call(this, p, m, now); }
+  }
+  start(p, g) {
+    if (this.phase === 'play') return;
+    const change = g && g !== this.game;
+    if (change) {
+      if (p.id !== this.host || !ROOM_GAMES.includes(g)) return;
+      this.game = g; this.g = null; this.phase = 'lobby';
+    } else if (p.id !== this.host && this.phase !== 'over') return;
+    this.players = this.players.filter(x => x.ws);
+    if (this.online().length < NEED[this.game]) {
+      if (change) this.push();
+      return this.send(p, { t: 'err', m: 'Dafür braucht ihr mindestens ' + NEED[this.game] + ' Spieler. Schick den Code an deine Freunde!' });
+    }
+    if (change || this.game === 'draw' || this.game === 'quiz' || this.last !== this.game) for (const x of this.players) x.score = 0;
+    this.last = this.game;
+    clearInterval(this.iv);
+    this.phase = 'play'; this.strokes = []; this.all({ t: 'clr' });
+    this['s_' + this.game]();
+    this.push();
+  }
+  over() { clearInterval(this.iv); this.phase = 'over'; }
+  tickOn() { clearInterval(this.iv); this.iv = setInterval(() => this.tick(), 250); }
+  tick() { const f = this['t_' + this.game]; if (f && this.phase === 'play' && this.g) f.call(this, Date.now()); }
+
+  /* ----- Tic-Tac-Toe und Vier gewinnt: zwei Plätze, Gewinner bleibt sitzen ----- */
+  seat(size) {
+    const on = this.online();
+    this.starter ^= 1;
+    this.g = { b: Array(size).fill(-1), seats: [on[0].id, on[1].id], turn: this.starter, win: null, last: -1 };
+  }
+  s_ttt() { this.seat(9); }
+  s_four() { this.seat(42); }
+  v_ttt() { return this.g; }
+  v_four() { return this.g; }
+  m_ttt(p, m) { this.move(p, m.i | 0, i => i >= 0 && i < 9 && this.g.b[i] < 0 ? i : -1, (b, i) => { const l = T3.find(l => l.every(k => b[k] === b[i])); return l || null; }); }
+  m_four(p, m) {
+    this.move(p, m.c | 0, c => {
+      if (c < 0 || c > 6) return -1;
+      for (let r = 5; r >= 0; r--) if (this.g.b[r * 7 + c] < 0) return r * 7 + c;
+      return -1;
+    }, four4);
+  }
+  move(p, x, cell, line) {
+    const g = this.g;
+    if (g.win || g.seats[g.turn] !== p.id) return;
+    const i = cell(x);
+    if (i < 0) return;
+    g.b[i] = g.turn; g.last = i;
+    const l = line(g.b, i);
+    if (l) {
+      g.win = { s: g.turn, line: l };
+      p.score++;
+      if (this.online().length > 2) {
+        const loser = this.players.find(x => x.id === g.seats[1 - g.turn]);
+        this.players = this.players.filter(x => x !== loser).concat(loser);
+      }
+      this.over();
+    } else if (!g.b.includes(-1)) { g.win = { s: -1, line: [] }; this.over(); }
+    else g.turn ^= 1;
+    this.push();
+  }
+  l_ttt(p) { this.abandon(p); }
+  l_four(p) { this.abandon(p); }
+  abandon(p) {
+    const g = this.g;
+    if (!g || g.win || !g.seats.includes(p.id)) return;
+    const s = g.seats.indexOf(p.id), w = this.players.find(x => x.id === g.seats[1 - s]);
+    g.win = { s: 1 - s, line: [], left: p.name };
+    if (w) w.score++;
+    this.over();
+  }
+
+  /* ----- Zeichnen & Raten ----- */
+  s_draw() {
+    const ids = this.online().map(p => p.id), rounds = ids.length <= 4 ? 2 : 1;
+    this.g = { turns: Array.from({ length: rounds }, () => ids).flat(), ti: -1, stage: '', drawer: '', word: '', choices: [], ends: 0, t0: 0, guessed: [], rev: [], used: [] };
+    this.nextTurn();
+    this.tickOn();
+  }
+  nextTurn() {
+    const g = this.g;
+    do g.ti++; while (g.ti < g.turns.length && !this.on(g.turns[g.ti]));
+    if (g.ti >= g.turns.length || this.online().length < 2) { g.stage = 'end'; this.over(); return; }
+    const pool = shuffle(WORDS.filter(w => !g.used.includes(w)));
+    Object.assign(g, { stage: 'pick', drawer: g.turns[g.ti], word: '', choices: pool.slice(0, 3), ends: Date.now() + 15000, guessed: [], rev: [] });
+    this.strokes = []; this.all({ t: 'clr' });
+  }
+  pick(i) {
+    const g = this.g;
+    g.word = g.choices[i] || g.choices[0]; g.used.push(g.word);
+    g.stage = 'draw'; g.t0 = Date.now(); g.ends = g.t0 + 80000;
+  }
+  reveal() { const g = this.g; g.stage = 'reveal'; g.ends = Date.now() + 5000; }
+  t_draw(now) {
+    const g = this.g;
+    if (g.stage === 'pick' && now >= g.ends) { this.pick(0); this.push(); }
+    else if (g.stage === 'draw') {
+      const left = g.ends - now, idx = [...g.word].map((c, i) => /[^\s-]/.test(c) && !g.rev.includes(i) ? i : -1).filter(i => i >= 0);
+      if (now >= g.ends) { this.reveal(); this.push(); }
+      else if ((left < 40000 && !g.rev.length && idx.length > 2) || (left < 20000 && g.rev.length < 2 && idx.length > 3)) {
+        g.rev.push(idx[Math.floor(Math.random() * idx.length)]); this.push();
+      }
+    } else if (g.stage === 'reveal' && now >= g.ends) { this.nextTurn(); this.push(); }
+  }
+  knows(p) { const g = this.g; return g.stage === 'reveal' || g.stage === 'end' || p.id === g.drawer || g.guessed.includes(p.id); }
+  v_draw(p) {
+    const g = this.g, k = this.knows(p);
+    return {
+      stage: g.stage, drawer: g.drawer, turn: g.ti + 1, total: g.turns.length, ends: g.ends, dur: g.stage === 'pick' ? 15000 : g.stage === 'draw' ? 80000 : 5000,
+      guessed: g.guessed, word: k ? g.word : null,
+      mask: g.word ? [...g.word].map((c, i) => /[\s-]/.test(c) || k || g.rev.includes(i) ? c : '_') : null,
+      choices: p.id === g.drawer && g.stage === 'pick' ? g.choices : null
+    };
+  }
+  m_draw(p, m, now) {
+    const g = this.g, dr = p.id === g.drawer;
+    if (m.t === 'pick' && dr && g.stage === 'pick') { this.pick(m.i | 0); return this.push(); }
+    if (m.t === 's' && dr && g.stage === 'draw' && Array.isArray(m.p)) {
+      const pts = m.p.slice(0, 400).map((v, i) => Math.max(0, Math.min(i % 2 ? 750 : 1000, Math.round(+v) || 0)));
+      if (pts.length < 2 || this.pts + pts.length > 60000) return;
+      if (pts.length % 2) pts.pop();
+      const id = m.id | 0, last = this.strokes[this.strokes.length - 1];
+      const s = { id, c: Math.abs(m.c | 0) % 16, w: Math.abs(m.w | 0) % 4, p: pts };
+      if (last && last.id === id) last.p.push(...pts); else this.strokes.push({ ...s, p: pts.slice() });
+      this.pts += pts.length;
+      return this.all({ t: 's', ...s }, p);
+    }
+    if (m.t === 'undo' && dr && g.stage === 'draw') { const s = this.strokes.pop(); if (s) this.pts -= s.p.length; return this.all({ t: 'undo' }, p); }
+    if (m.t === 'clr' && dr && g.stage === 'draw') { this.strokes = []; this.pts = 0; return this.all({ t: 'clr' }, p); }
+    if (m.t === 'g') {
+      const txt = clip(String(m.m || '').replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮]/g, ''), 40).trim();
+      if (!txt) return;
+      if (g.stage === 'draw' && !dr && !g.guessed.includes(p.id)) {
+        const a = norm(txt), w = norm(g.word);
+        if (a && a === w) {
+          const pts = 50 + Math.round(250 * Math.max(0, g.ends - now) / 80000);
+          p.score += pts; g.guessed.push(p.id);
+          const d = this.players.find(x => x.id === g.drawer);
+          if (d) d.score += 50;
+          this.feed({ k: 'ok', who: p.id, m: '+' + pts });
+          if (this.online().every(x => x.id === g.drawer || g.guessed.includes(x.id))) this.reveal();
+          return this.push();
+        }
+        if (w.length >= 4 && lev(a, w) === 1) return this.send(p, { t: 'feed', k: 'close', m: txt });
+      }
+      const f = JSON.stringify({ t: 'feed', k: 'msg', who: p.id, m: txt });
+      if (g.stage === 'draw' && this.knows(p)) { for (const x of this.players) if (this.knows(x)) this.send(x, f); }
+      else for (const x of this.players) this.send(x, f);
+    }
+  }
+  l_draw(p) {
+    const g = this.g;
+    if ((g.stage === 'pick' || g.stage === 'draw') && p.id === g.drawer) this.reveal();
+    else if (g.stage === 'draw' && this.online().every(x => x.id === g.drawer || g.guessed.includes(x.id))) this.reveal();
+    if (this.online().length < 2 && g.stage !== 'end') { g.stage = 'end'; this.over(); }
+  }
+
+  /* ----- Quiz-Duell ----- */
+  s_quiz() {
+    const qs = shuffle(QUIZ.map((_, i) => i)).slice(0, 10);
+    this.g = { qs, i: -1, n: qs.length, stage: '', ends: 0, cur: null, picks: {}, at: {}, gain: {} };
+    this.nextQ();
+    this.tickOn();
+  }
+  nextQ() {
+    const g = this.g;
+    g.i++;
+    if (g.i >= g.n) { g.stage = 'end'; g.cur = null; this.over(); return; }
+    const [c, q, a] = QUIZ[g.qs[g.i]], o = shuffle([0, 1, 2, 3]);
+    g.cur = { c, q, a: o.map(k => a[k]), ok: o.indexOf(0) };
+    Object.assign(g, { stage: 'q', ends: Date.now() + 15000, picks: {}, at: {}, gain: {} });
+  }
+  qReveal() {
+    const g = this.g;
+    for (const id in g.picks) if (g.picks[id] === g.cur.ok) {
+      const p = this.players.find(x => x.id === id), pts = 500 + Math.round(500 * Math.max(0, g.ends - g.at[id]) / 15000);
+      g.gain[id] = pts; if (p) p.score += pts;
+    }
+    g.stage = 'reveal'; g.ends = Date.now() + 4500;
+  }
+  t_quiz(now) {
+    const g = this.g;
+    if (g.stage === 'q' && now >= g.ends) { this.qReveal(); this.push(); }
+    else if (g.stage === 'reveal' && now >= g.ends) { this.nextQ(); this.push(); }
+  }
+  v_quiz(p) {
+    const g = this.g, r = g.stage === 'reveal';
+    return {
+      stage: g.stage, i: g.i + 1, n: g.n, ends: g.ends, dur: r ? 4500 : 15000,
+      q: g.cur ? { c: g.cur.c, q: g.cur.q, a: g.cur.a } : null,
+      done: Object.keys(g.picks), mine: g.picks[p.id] ?? null,
+      ok: r ? g.cur.ok : null, picks: r ? g.picks : null, gain: r ? g.gain : null
+    };
+  }
+  m_quiz(p, m, now) {
+    const g = this.g, i = m.i | 0;
+    if (m.t !== 'a' || g.stage !== 'q' || p.id in g.picks || i < 0 || i > 3) return;
+    g.picks[p.id] = i; g.at[p.id] = now;
+    if (this.online().every(x => x.id in g.picks)) this.qReveal();
+    this.push();
+  }
+  l_quiz() {
+    const g = this.g;
+    if (g.stage === 'q' && this.online().every(x => x.id in g.picks)) this.qReveal();
+  }
+}

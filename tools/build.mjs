@@ -6,12 +6,19 @@ import { createHash } from 'node:crypto';
 const root = new URL('..', import.meta.url);
 const read = (p, enc) => readFile(new URL(p, root), enc);
 
-const html = await read('src/index.html', 'utf8');
+const quiz = JSON.parse(await read('src/quiz.json', 'utf8'));
+for (const [c, q, a] of quiz) if (!c || !q || !Array.isArray(a) || a.length !== 4 || new Set(a).size !== 4) throw new Error('Quizfrage fehlerhaft: ' + q);
+const quizJs = JSON.stringify(quiz);
+const src = await read('src/index.html', 'utf8');
+if (!src.includes('/*QUIZ*/[]')) throw new Error('Platzhalter /*QUIZ*/[] fehlt in index.html');
+const html = src.replace('/*QUIZ*/[]', () => quizJs);
+const server = await read('src/server.js', 'utf8');
 const icon = await read('src/icon.svg', 'utf8');
 const png180 = (await read('assets/icon-180.png')).toString('base64');
 const png512 = (await read('assets/icon-512.png')).toString('base64');
-const version = createHash('sha256').update(html + icon + png180 + png512).digest('hex').slice(0, 12);
-const sw = (await read('src/sw.js', 'utf8')).replace('__VERSION__', version);
+const swSrc = await read('src/sw.js', 'utf8');
+const version = createHash('sha256').update(html + icon + png180 + png512).update(server).update(swSrc).digest('hex').slice(0, 12);
+const sw = swSrc.replace('__VERSION__', version);
 
 const manifest = JSON.stringify({
   name: 'Spielhalle',
@@ -54,12 +61,18 @@ FILES["/apple-touch-icon.png"] = FILES["/icon-180.png"];
 FILES["/favicon.ico"] = FILES["/icon.svg"];
 const NOT_FOUND = '<!DOCTYPE html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nicht gefunden – Spielhalle</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0a1f;color:#f5f3ff;font:18px/1.5 system-ui,sans-serif;text-align:center}a{color:#ffb703;font-weight:700}</style><main><p style="font-size:4rem;margin:0">🕹️</p><h1>Seite nicht gefunden</h1><p><a href="/">Zur Spielhalle</a></p></main></html>';
 
+const QUIZ = ${quizJs};
+
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/")) {
+      try { return await api(request, env, url); }
+      catch (e) { return new Response(JSON.stringify({ err: "Serverfehler" }), { status: 500, headers: { "content-type": "application/json; charset=utf-8", ...SEC } }); }
+    }
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD", ...SEC } });
     }
-    const url = new URL(request.url);
     const f = FILES[url.pathname];
     if (!f) {
       return new Response(request.method === "HEAD" ? null : NOT_FOUND, { status: 404, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...SEC } });
@@ -70,6 +83,9 @@ export default {
     return new Response(request.method === "HEAD" ? null : f.body, { headers });
   }
 };
+
+${server}
+export { Hub, Room };
 `;
 
 await mkdir(new URL('dist/', root), { recursive: true });

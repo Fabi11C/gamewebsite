@@ -1,5 +1,19 @@
 # Cloudflare-Worker „games“ (games.fcerny.dev)
 # Vor dem Deploy bauen:  node tools/build.mjs
+# Deploy:                npx wrangler deploy
 name = "games"
 main = "dist/worker.js"
 compatibility_date = "2026-11-01"
+
+# Globale Rangliste und Mehrspieler-Räume (Durable Objects, auch im kostenlosen Tarif)
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub", "Room"]

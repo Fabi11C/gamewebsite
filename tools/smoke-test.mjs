@@ -67,10 +67,11 @@ async function run(viewport, tag) {
   const page = await ctx.newPage();
   watch(page, tag);
   // alter Rekord aus der Vorversion – muss in den Stufen-Rekord übernommen werden
-  await page.addInitScript(() => { if (!sessionStorage.getItem('init')) { sessionStorage.setItem('init', 1); localStorage.clear(); localStorage.setItem('fc-snake', '7'); localStorage.setItem('fc-minesweeper', '99'); } });
+  await page.addInitScript(() => { if (!sessionStorage.getItem('init')) { sessionStorage.setItem('init', 1); localStorage.clear(); localStorage.setItem('fc-snake', '7'); localStorage.setItem('fc-minesweeper', '99'); localStorage.setItem('fc-2048', '512'); } });
   await page.goto(base + '/');
-  ok(await page.locator('.card').count() === 11, '11 Spielkarten');
-  ok(await page.evaluate(() => localStorage.getItem('fc-snake-1') === '7' && localStorage.getItem('fc-minesweeper-0') === '99' && localStorage.getItem('fc-snake') === null), 'alte Rekorde übernommen');
+  ok(await page.locator('.card').count() === 14, '14 Spielkarten');
+  ok(await page.evaluate(() => localStorage.getItem('fc-snake-1') === '7' && localStorage.getItem('fc-minesweeper-0') === '99' && localStorage.getItem('fc-snake') === null && localStorage.getItem('fc-2048-1') === '512'), 'alte Rekorde übernommen');
+  ok(await page.evaluate(() => document.documentElement.dataset.theme) === 'dark', 'Dunkles Design ist Standard');
   ok((await page.locator('.card', { hasText: 'Snake' }).innerText()).includes('🏆 7 Pkt. · Normal'), 'Rekord auf der Karte sichtbar');
   await wait(600);
   if (shots) await page.screenshot({ path: `${shots}/${tag}-home.png`, fullPage: true });
@@ -218,6 +219,50 @@ async function run(viewport, tag) {
   ok(/Gewonnen|Verloren/.test(await stat(page)), 'Galgenmännchen zu Ende gespielt');
   await noOverflow(page, 'Galgen');
 
+  // 2048: Feldgrößen mit eigenem Rekord
+  await page.goto(base + '/#2048');
+  await page.click('.seg .btn:has-text("3×3")');
+  ok(await page.locator('.b2048 .t').count() === 9 && (await page.locator('#bstl').innerText()).includes('3×3'), '2048: 3×3-Feld mit eigenem Rekord');
+  await page.click('.seg .btn:has-text("5×5")');
+  ok(await page.locator('.b2048 .t').count() === 25, '2048: 5×5-Feld');
+  await noOverflow(page, '2048 5×5');
+  await page.click('.seg .btn:has-text("4×4")');
+  ok((await page.locator('#bst').innerText()).includes('512'), '2048: alter Rekord gilt für 4×4');
+
+  // Würfelsprung: Start, Absturz ohne Springen, Neustart
+  await page.goto(base + '/#sprung');
+  await page.waitForSelector('canvas.jv');
+  ok((await stat(page)).includes('springen'), 'Würfelsprung: Startanzeige');
+  await page.locator('canvas.jv').click(); await wait(500);
+  ok(/\d+ m/.test(await stat(page)), 'Würfelsprung läuft');
+  await page.waitForFunction(() => document.querySelector('#stat').textContent.includes('💥'), null, { timeout: 15000 });
+  ok(true, 'Würfelsprung: Absturz am ersten Hindernis');
+  if (shots) await page.screenshot({ path: `${shots}/${tag}-sprung.png` });
+  await wait(500); await page.locator('canvas.jv').click(); await wait(300);
+  ok(!(await stat(page)).includes('💥'), 'Würfelsprung: Neustart per Tippen');
+  await noOverflow(page, 'Würfelsprung');
+
+  // Reaktionstest: zu früh, dann fünf Runden
+  await page.goto(base + '/#reaktion');
+  await page.click('.rx');
+  ok(await page.locator('.rx.w').count() === 1, 'Reaktionstest: Warten auf Grün');
+  await page.click('.rx');
+  ok(await page.locator('.rx.e').count() === 1, 'Reaktionstest: zu frühes Tippen erkannt');
+  for (let i = 0; i < 5; i++) { await page.click('.rx'); await page.waitForSelector('.rx.g', { timeout: 6000 }); await page.click('.rx'); }
+  ok(/Durchschnitt \d+ ms/.test(await stat(page)) && await page.locator('.rxr .on').count() === 5, 'Reaktionstest: ' + await stat(page));
+  await noOverflow(page, 'Reaktionstest');
+
+  // Quiz-Duell gegen Bots: eine Frage bis zur Auflösung
+  await page.goto(base + '/#quiz');
+  await page.click('.seg .btn:has-text("Profi-Bots")');
+  await page.click('#qgo');
+  ok(await page.locator('.qb').count() === 4, 'Quiz: Frage mit vier Antworten');
+  await page.click('.qb[data-i="0"]');
+  await page.waitForSelector('.qb.ok', { timeout: 12000 });
+  ok(/Richtig|Falsch/.test(await stat(page)), 'Quiz: Auflösung – ' + await stat(page));
+  if (shots) await page.screenshot({ path: `${shots}/${tag}-quiz.png`, fullPage: true });
+  await noOverflow(page, 'Quiz');
+
   // Casino: Spielgeld-Konto und alle fünf Spiele
   const wal = async () => +(await page.locator('#wal').innerText()).replace(/\./g, '');
   await page.goto(base + '/#casino');
@@ -324,12 +369,39 @@ async function run(viewport, tag) {
   ok((await page.locator('.cta').innerText()).includes('Weiter: Poker'), 'Startseite: Weiterspielen-Knopf');
   ok((await page.locator('.card', { hasText: 'Casino' }).innerText()).includes('🏆'), 'Casino-Rekord (höchster Kontostand) auf der Karte');
 
+  // Plattform: Tagesbonus, Favoriten, XP/Erfolge, Profil; Rangliste und Räume ohne Server
+  const chips = await page.evaluate(() => +localStorage.getItem('fc-chips'));
+  await page.click('#claim');
+  ok(await page.evaluate(() => +localStorage.getItem('fc-chips')) === chips + 100, 'Tagesbonus: +100 Spielgeld');
+  ok(await page.locator('#claim').count() === 0 && (await page.locator('.bonus').innerText()).includes('abgeholt'), 'Tagesbonus nur einmal am Tag');
+  await page.click('.cw:has(h3:text-is("Snake")) .fav');
+  await page.click('.cats [data-k="fav"]');
+  ok(await page.locator('.card').count() === 1, 'Favoriten-Filter zeigt nur Snake');
+  await page.click('.cats [data-k="alle"]');
+  ok(await page.locator('.toast').count() >= 1, 'Toasts erscheinen');
+  if (shots) await page.screenshot({ path: `${shots}/${tag}-home2.png` });
+  await page.goto(base + '/#profil');
+  await page.waitForSelector('.achs');
+  const prof = await page.evaluate(() => JSON.parse(localStorage.getItem('fc-prof')));
+  ok(prof.xp > 100 && Object.values(prof.plays).reduce((a, b) => a + b, 0) >= 5, `XP gesammelt: ${prof.xp} XP, ${Object.keys(prof.plays).length} Spiele`);
+  ok(await page.locator('.ach').count() === 28 && await page.locator('.ach.on').count() >= 4, `Profil: ${await page.locator('.ach.on').count()} Erfolge freigeschaltet`);
+  await page.fill('#nfn', 'Testerin'); await page.click('.nf .btn'); await wait(200);
+  ok((await page.locator('.pme h3').innerText()) === 'Testerin', 'Profil: Spitzname gespeichert');
+  if (shots) await page.screenshot({ path: `${shots}/${tag}-profil.png`, fullPage: true });
+  await page.goto(base + '/#rangliste');
+  await page.waitForSelector('.lbb .panel.warn');
+  ok(true, 'Rangliste ohne Server: verständlicher Hinweis');
+  await page.goto(base + '/#raum/ABC234');
+  await page.waitForSelector('#rerr .panel.warn');
+  ok(await page.inputValue('#jc') === 'ABC234', 'Mehrspieler ohne Server: Hinweis, Code vorausgefüllt');
+  await page.goto(base + '/');
+
   // Offline: Service Worker liefert die Seite aus dem Cache
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.reload(); await wait(300);
   await ctx.setOffline(true);
   await page.reload();
-  ok(await page.locator('.card').count() === 11, 'Offline: Seite lädt aus dem Cache');
+  ok(await page.locator('.card').count() === 14, 'Offline: Seite lädt aus dem Cache');
   await ctx.setOffline(false);
   await ctx.close();
 }
