@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="Spielhalle: Snake, 2048, Minesweeper, Memory, Tic-Tac-Toe, Schiffe versenken, Vier gewinnt, Galgenmännchen, Poker gegen Bots und ein Spielgeld-Casino direkt im Browser – ohne Anmeldung, ohne Werbung, auch offline.">
+<meta name="description" content="Spielhalle: Nachtdrift, Snake, 2048, Minesweeper, Memory, Tic-Tac-Toe, Schiffe versenken, Vier gewinnt, Galgenmännchen, Poker gegen Bots und ein Spielgeld-Casino direkt im Browser – ohne Anmeldung, ohne Werbung, auch offline.">
 <meta name="theme-color" content="#14113a">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Spielhalle">
@@ -86,6 +86,7 @@ h1{font-size:clamp(3rem,12vw,6.2rem);line-height:.92;letter-spacing:-.035em;text
 .cv,.b2048,.bm,.bmem,.btt,.sg,.bf{border-radius:16px;border:1px solid color-mix(in srgb,var(--c) 55%,var(--line));border:1px solid var(--c);background:var(--board);box-shadow:0 0 0 4px color-mix(in srgb,var(--c) 14%,transparent),0 18px 40px -18px var(--sh),inset 0 2px 0 rgba(255,255,255,.06)}
 .b2048,.bm,.bmem,.btt,.sg,.bf{display:grid;padding:10px}
 .cv{display:block;width:min(100%,480px);aspect-ratio:1;touch-action:none}
+.cv.dv{width:min(100%,420px,48vh);width:min(100%,420px,48svh);min-width:min(100%,280px);aspect-ratio:3/4;border-radius:18px;cursor:pointer;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .b2048{grid-template-columns:repeat(4,1fr);gap:9px;width:min(100%,440px);touch-action:none}
 .t{aspect-ratio:1;display:grid;place-items:center;border-radius:10px;background:var(--card);color:#fff;font:900 1.8rem var(--f1);text-shadow:0 2px 0 rgba(0,0,0,.28);box-shadow:inset 0 -5px 0 rgba(0,0,0,.2),inset 0 3px 0 rgba(255,255,255,.28)}
 .t:empty{background:var(--card);background:color-mix(in srgb,var(--fg) 8%,transparent);box-shadow:none}
@@ -858,6 +859,170 @@ function hang(c){
  return{reset,destroy(){removeEventListener('keydown',key)}}
 }
 
+/* ---------- Nachtdrift ---------- */
+/* Ein-Knopf-Drift: Halten lenkt nach rechts oben, Loslassen nach links oben. Die Straße knickt im Zickzack.
+   Physik: Die Fahrtrichtung (ph) folgt der Blickrichtung (th) mit Verzögerung – dadurch rutscht das Auto. */
+function drift(c){
+ const CW=420,CH=560,P=Math.min(devicePixelRatio||1,2),RW=90,TOL=4,OM=8,GR=5,DT=1/120,
+  L=-3*Math.PI/4,R=-Math.PI/4,
+  CARS=[
+   {n:'Kirsche',sw:['#ff5d73','#b5173a'],a:'#ff4d6d',b:'#ffe1e6'},
+   {n:'Ozean',sw:['#3ec1ff','#1b5fd6'],a:'#2f8fff',b:'#d4f0ff'},
+   {n:'Taxi',sw:['#ffd23f','#f59f00'],a:'#ffc61a',b:'#1d1d2e'},
+   {n:'Limette',sw:['#a6f53b','#2fbf71'],a:'#59d64a',b:'#1d1d2e'},
+   {n:'Geist',sw:['#ffffff','#9aa3c7'],a:'#eef1ff',b:'#5b6fd6'}],
+  CL=['#ffd166','#ffb703','#7af0ff','#ff7ad9','#9b8cff','#ffffff'],
+  pick=picker(c,'drift',CARS,()=>{}),
+  cv=el('canvas','cv dv'),x=cv.getContext('2d'),pb=el('button','btn','⏸ Pause');
+ cv.width=CW*P;cv.height=CH*P;cv.setAttribute('aria-label','Drift-Strecke: halten lenkt nach rechts, loslassen nach links');
+ c.box.append(cv,pb);
+ let pts,base,si,car,hold,run,over,paused,crashT,overT,turns,sc,stars,coins,marks,puffs,texts,cam,acc,lastT=0,raf,chk,last='';
+ const ang=k=>k%2?R:L,
+  spd=()=>Math.min(400,200+3.5*turns),
+  sd=(i)=>{const a=pts[i],b=pts[i+1],dx=b.x-a.x,dy=b.y-a.y,t=Math.max(0,Math.min(1,((car.x-a.x)*dx+(car.y-a.y)*dy)/(dx*dx+dy*dy)));return Math.hypot(car.x-a.x-t*dx,car.y-a.y-t*dy)},
+  pts1=n=>n===1?'Punkt':'Punkte',
+  info=()=>{
+   const t=over?`Abgeflogen – ${sc} ${pts1(sc)}`:paused?`Pause – ${sc} ${pts1(sc)}`:run?`Punkte: ${sc}${stars?` · ⭐ ${stars}`:''}`:'Halten = rechts, loslassen = links – tippen zum Starten';
+   if(t!==last)c.stat.textContent=last=t;pb.textContent=paused?'▶ Weiter':'⏸ Pause';pb.disabled=!run||over||!!crashT
+  },
+  pause=()=>{if(!run||over||paused||crashT)return;paused=true;hold=false;info()},
+  resume=()=>{if(!paused)return;paused=false;lastT=0;info()},
+  toggle=()=>paused?resume():pause();
+ /* Strecke nach oben hin verlängern, alte Stücke unten wegwerfen */
+ function gen(){
+  while(pts[pts.length-1].y>car.y-1000){
+   const k=base+pts.length-1,a=ang(k),p=pts[pts.length-1],
+    n=k===0?520:200+Math.random()*Math.max(150,320-turns*3),
+    q={x:p.x+Math.cos(a)*n,y:p.y+Math.sin(a)*n};
+   pts.push(q);
+   if(k>1&&Math.random()<.35){const t=.35+Math.random()*.3,o=(Math.random()-.5)*RW*.44;coins.push({x:p.x+(q.x-p.x)*t-Math.sin(a)*o,y:p.y+(q.y-p.y)*t+Math.cos(a)*o})}
+  }
+  while(pts.length>4&&si>1&&pts[1].y>car.y+700){pts.shift();base++;si--}
+  coins=coins.filter(o=>o.y<car.y+700);
+  if(marks.length>900)marks.splice(0,marks.length-900)
+ }
+ function reset(){
+  pts=[{x:0,y:0}];base=0;si=0;
+  car={x:Math.cos(L)*40,y:Math.sin(L)*40,th:L,ph:L,s:1,spin:0,rw:null};
+  hold=run=over=paused=false;crashT=0;overT=0;turns=sc=stars=0;coins=[];marks=[];puffs=[];texts=[];chk=false;acc=0;
+  gen();cam={x:car.x,y:car.y};info()
+ }
+ function crash(){crashT=performance.now();car.spin=(car.th>(L+R)/2?1:-1)*7;hold=false;beep.hit();info()}
+ function die(){over=true;overT=performance.now();crashT=0;info();c.end(c.rec(sc)?'w':'l')}
+ function step(dt){
+  const v=spd();
+  if(crashT){car.x+=Math.cos(car.ph)*v*.7*dt;car.y+=Math.sin(car.ph)*v*.7*dt;car.th+=car.spin*dt;car.s=Math.max(0,car.s-dt*1.4);return}
+  const d=(hold?R:L)-car.th;
+  car.th+=Math.sign(d)*Math.min(Math.abs(d),OM*dt);
+  car.ph+=(car.th-car.ph)*(1-Math.exp(-GR*dt));
+  car.x+=Math.cos(car.ph)*v*dt;car.y+=Math.sin(car.ph)*v*dt;
+  /* Kurve geschafft, sobald das Auto ins nächste Straßenstück eingebogen ist (nicht nur geradeaus über den Knick) */
+  const into=i=>{const a=ang(base+i);return(car.x-pts[i].x)*Math.cos(a)+(car.y-pts[i].y)*Math.sin(a)};
+  while(si+2<pts.length&&sd(si+1)<sd(si)&&into(si+1)>4){si++;turns++;sc++;chk=true;snd(620,.04,'sine',.025);info()}
+  /* Perfekt: nach der Kurve ausgerichtet und fast mittig */
+  if(chk&&Math.abs(car.ph-ang(base+si))<.05){chk=false;if(sd(si)<9){sc++;texts.push({x:car.x,y:car.y-26,t:performance.now(),s:'Perfekt! +1'});info()}}
+  for(const o of coins)if(!o.got&&Math.hypot(o.x-car.x,o.y-car.y)<RW*.3){o.got=1;stars++;sc+=3;beep.eat();texts.push({x:o.x,y:o.y-18,t:performance.now(),s:'+3'});info()}
+  /* Reifenspuren und Rauch, solange das Auto rutscht */
+  const sl=Math.abs(car.th-car.ph),cs=Math.cos(car.th),sn=Math.sin(car.th),
+   rw=[-1,1].map(m=>({x:car.x-cs*12-sn*8*m,y:car.y-sn*12+cs*8*m}));
+  if(sl>.12&&car.rw)rw.forEach((w,i)=>marks.push([car.rw[i].x,car.rw[i].y,w.x,w.y,Math.min(.6,sl*1.5)]));
+  car.rw=rw;
+  if(sl>.25&&Math.random()<.35&&puffs.length<80){const w=rw[rnd(2)];puffs.push({x:w.x,y:w.y,vx:(Math.random()-.5)*30,vy:(Math.random()-.5)*30,t:performance.now()})}
+  if(Math.min(sd(si),si>0?sd(si-1):1e9,si+2<pts.length?sd(si+1):1e9)>RW/2+TOL)crash()
+ }
+ const rr=(x0,y0,w,h,r)=>{x.beginPath();x.moveTo(x0+r,y0);x.arcTo(x0+w,y0,x0+w,y0+h,r);x.arcTo(x0+w,y0+h,x0,y0+h,r);x.arcTo(x0,y0+h,x0,y0,r);x.arcTo(x0,y0,x0+w,y0,r);x.closePath()},
+  road=()=>{x.beginPath();x.moveTo(pts[0].x,pts[0].y);for(let i=1;i<pts.length;i++)x.lineTo(pts[i].x,pts[i].y)};
+ function draw(now){
+  const k=pick();
+  x.setTransform(P,0,0,P,0,0);
+  const g=x.createLinearGradient(0,0,0,CH);g.addColorStop(0,'#0a0f2e');g.addColorStop(1,'#1c1042');x.fillStyle=g;x.fillRect(0,0,CW,CH);
+  /* Stadtlichter tief unten (langsamere Parallaxe) */
+  const S=34,px=cam.x*.35-CW/2,py=cam.y*.35-CH*.62,i0=Math.floor(px/S)-1,j0=Math.floor(py/S)-1;
+  for(let i=i0;i<i0+CW/S+3;i++)for(let j=j0;j<j0+CH/S+3;j++){
+   const h=Math.sin(i*127.1+j*311.7)*43758.5453,f=h-Math.floor(h);if(f>.32)continue;
+   x.globalAlpha=.18+f*1.4;x.fillStyle=CL[(f*1e4|0)%CL.length];x.fillRect(i*S-px+(f*97%1)*S*.6,j*S-py+(f*53%1)*S*.6,2+f*9,2+f*9)
+  }
+  x.globalAlpha=1;
+  x.setTransform(P,0,0,P,P*(CW/2-cam.x),P*(CH*.62-cam.y));
+  x.lineJoin='round';x.lineCap='butt';
+  x.save();x.translate(8,16);road();x.lineWidth=RW+10;x.strokeStyle='rgba(0,0,0,.5)';x.stroke();x.restore();
+  road();x.lineWidth=RW+8;x.strokeStyle='#59e1ff';x.shadowColor='#59e1ff';x.shadowBlur=14;x.stroke();x.shadowBlur=0;
+  x.lineWidth=RW;x.strokeStyle='#25284a';x.stroke();
+  x.lineWidth=RW-16;x.strokeStyle='#2b2f55';x.stroke();
+  x.setLineDash([14,16]);x.lineWidth=3;x.strokeStyle='rgba(255,210,63,.7)';x.stroke();x.setLineDash([]);
+  if(base===0){x.save();x.translate(pts[0].x+Math.cos(L)*14,pts[0].y+Math.sin(L)*14);x.rotate(L+Math.PI/2);for(let i=0;i<10;i++)for(let j=0;j<2;j++){x.fillStyle=(i+j)&1?'#fff':'#111';x.fillRect(-RW/2+i*RW/10,-6+j*6,RW/10,6)}x.restore()}
+  x.lineCap='round';
+  for(const m of marks){x.globalAlpha=m[4];x.strokeStyle='#08091a';x.lineWidth=3.2;x.beginPath();x.moveTo(m[0],m[1]);x.lineTo(m[2],m[3]);x.stroke()}
+  x.globalAlpha=1;
+  x.textAlign='center';x.textBaseline='middle';
+  for(const o of coins){if(o.got)continue;const b=1+Math.sin(now/180+o.x)*.08;x.fillStyle='#ffd23f';x.shadowColor='#ffd23f';x.shadowBlur=12;x.beginPath();x.arc(o.x,o.y,11*b,0,7);x.fill();x.shadowBlur=0;x.fillStyle='#b86e00';x.font='900 14px system-ui,sans-serif';x.fillText('★',o.x,o.y+1)}
+  puffs=puffs.filter(o=>now-o.t<700);
+  for(const o of puffs){const u=(now-o.t)/700;x.globalAlpha=(1-u)*.35;x.fillStyle='#dfe3ff';x.beginPath();x.arc(o.x+o.vx*u,o.y+o.vy*u,5+u*12,0,7);x.fill()}
+  x.globalAlpha=1;
+  /* Auto */
+  x.save();x.translate(car.x,car.y);x.rotate(car.th);x.scale(car.s,car.s);
+  if(!crashT&&!over){const lg=x.createLinearGradient(16,0,120,0);lg.addColorStop(0,'rgba(255,240,190,.32)');lg.addColorStop(1,'rgba(255,240,190,0)');x.fillStyle=lg;x.beginPath();x.moveTo(16,-7);x.lineTo(120,-40);x.lineTo(120,40);x.lineTo(16,7);x.fill()}
+  x.fillStyle='rgba(0,0,0,.45)';rr(-14,-6,34,18,6);x.fill();
+  x.fillStyle='#0d0d16';for(const[a,b]of[[-13,-11],[-13,7],[6,-11],[6,7]])x.fillRect(a,b,8,4);
+  x.fillStyle=k.a;rr(-17,-9,34,18,6);x.fill();
+  x.fillStyle=k.b;x.fillRect(-17,-2,34,4);
+  x.fillStyle='rgba(18,26,58,.9)';rr(2,-7,7,14,2);x.fill();rr(-12,-6,5,12,2);x.fill();
+  x.fillStyle='#fff6c8';x.fillRect(14,-7,3,4);x.fillRect(14,3,3,4);
+  x.fillStyle='#ff3355';x.fillRect(-17,-7,2,4);x.fillRect(-17,3,2,4);
+  x.restore();
+  texts=texts.filter(o=>now-o.t<900);
+  for(const o of texts){const u=(now-o.t)/900;x.globalAlpha=1-u;x.fillStyle='#ffe08a';x.font='900 17px system-ui,sans-serif';x.fillText(o.s,o.x,o.y-u*30)}
+  x.globalAlpha=1;
+  /* Bildschirm-Anzeigen */
+  x.setTransform(P,0,0,P,0,0);
+  if(run&&!over){x.fillStyle='rgba(255,255,255,.92)';x.font='900 44px ui-rounded,system-ui,sans-serif';x.shadowColor='rgba(0,0,0,.6)';x.shadowBlur=8;x.fillText(sc,CW/2,44);x.shadowBlur=0}
+  if(!run||over||paused){
+   x.fillStyle='rgba(8,6,28,.55)';x.fillRect(0,0,CW,CH);x.fillStyle='#fff';
+   x.font='900 42px ui-rounded,system-ui,sans-serif';x.fillText(over?'Abgeflogen!':paused?'Pause':'Nachtdrift',CW/2,CH*.4);
+   x.font='600 18px system-ui,sans-serif';
+   const l=over?[`${sc} ${pts1(sc)}${stars?` · ⭐ ${stars}`:''}`,'Tippen oder Leertaste für eine neue Runde']:paused?['Tippen oder Leertaste']:['Halten ▶ rechts · Loslassen ◀ links','Tippen oder Leertaste zum Starten'];
+   l.forEach((s,i)=>x.fillText(s,CW/2,CH*.4+44+i*28))
+  }
+ }
+ const frame=now=>{
+  raf=requestAnimationFrame(frame);
+  const dt=Math.min(.05,lastT?(now-lastT)/1000:0);lastT=now;
+  if(run&&!over&&!paused){
+   acc+=dt;while(acc>=DT){step(DT);acc-=DT}
+   gen();
+   if(crashT&&now-crashT>900)die()
+  }
+  /* Kamera folgt weich – dadurch sieht man bei hohem Tempo mehr von der Strecke voraus */
+  const f=1-Math.exp(-4*dt);cam.x+=(car.x-cam.x)*f;cam.y+=(car.y-cam.y)*f;
+  draw(now)
+ },
+  /* Drücken = rechts. Gestartet wird beim Loslassen, damit das Auto auf der ersten (linken) Geraden losfährt. */
+  press=()=>{
+   if(over){if(performance.now()-overT<600)return;reset()}
+   if(paused){resume();return}
+   /* Am Handy das Spielfeld zum Start ganz ins Bild holen */
+   if(!run){const r=cv.getBoundingClientRect();if(r.top<0||r.bottom>innerHeight)cv.scrollIntoView({block:'center',behavior:RM()?'auto':'smooth'})}
+   hold=true
+  },
+  release=()=>{if(!hold)return;hold=false;if(!run&&!over){run=true;lastT=0;info()}},
+  HK=[' ','ArrowRight','ArrowUp','Enter','d','D'],
+  kd=e=>{
+   if(e.ctrlKey||e.metaKey||e.altKey||(e.target.closest&&e.target.closest('a,button,summary,input')))return;
+   if(e.key==='p'||e.key==='P'){toggle();return}
+   if(HK.includes(e.key)){e.preventDefault();if(!e.repeat)press()}
+  },
+  ku=e=>{if(HK.includes(e.key))release()},
+  away=()=>{pause();hold=false},
+  vis=()=>{if(document.hidden)away()};
+ cv.addEventListener('pointerdown',e=>{if(e.button>0)return;e.preventDefault();try{cv.setPointerCapture(e.pointerId)}catch(_){}press()});
+ cv.addEventListener('pointerup',release);cv.addEventListener('pointercancel',release);cv.addEventListener('lostpointercapture',release);
+ cv.addEventListener('contextmenu',e=>e.preventDefault());
+ pb.onclick=toggle;
+ addEventListener('keydown',kd);addEventListener('keyup',ku);addEventListener('blur',away);document.addEventListener('visibilitychange',vis);
+ reset();raf=requestAnimationFrame(frame);
+ return{reset,destroy(){cancelAnimationFrame(raf);removeEventListener('keydown',kd);removeEventListener('keyup',ku);removeEventListener('blur',away);document.removeEventListener('visibilitychange',vis)}}
+}
+
 /* ---------- Spielgeld ---------- */
 /* Ein gemeinsames Konto für Casino und Poker. Nur Spielgeld: nichts zu kaufen, nichts auszuzahlen. */
 const fmt=n=>Math.round(n).toLocaleString('de-DE'),
@@ -1371,6 +1536,7 @@ function poker(c){
 /* ---------- Menü & Routing ---------- */
 /* L: Stufen (k = Speicher-Schlüssel, d = Standard, r = eigener Rekord je Stufe, m = Stufe für alte Rekorde) */
 const G=[
+ {id:'drift',n:'Nachtdrift',e:'🏎️',c:'#ff7849',u:'Pkt.',run:drift,t:['Solo','Geschick','Ein Knopf'],d:'Drifte im Zickzack über die nächtliche Hochstraße – mit nur einem Knopf.',h:'Halten (Maus, Finger oder Leertaste) lenkt nach rechts oben, Loslassen nach links oben. Das Auto rutscht in der Kurve etwas nach – drück also kurz vor dem Knick. Jede Kurve gibt einen Punkt, eine perfekt mittige Kurve einen Extrapunkt und ein Stern drei Punkte. Es wird mit jeder Kurve schneller. Wer von der Straße abkommt, fliegt raus. P oder der Pause-Knopf halten das Spiel an.'},
  {id:'poker',n:'Poker',e:'🃏',c:'#e5484d',u:'Chips',w:1,run:poker,t:['Spielgeld','vs. Bots'],d:'Texas Hold’em gegen drei Bots mit eigenem Spielstil – um Spielgeld.',h:'No-Limit Texas Hold’em, Blinds 10/20. Wähle dein Startkapital, es kommt aus deinem Spielgeld-Konto. Du bekommst zwei Karten, dazu kommen bis zu fünf Gemeinschaftskarten. Die beste Hand aus fünf Karten gewinnt den Pot. Reihenfolge: Höchste Karte, Paar, Zwei Paare, Drilling, Straße, Flush, Full House, Vierling, Straight Flush. Du kannst aussteigen, checken oder mitgehen und mit dem Regler setzen oder erhöhen. Die Bots spielen vorsichtig, schlau oder wild – und bluffen auch mal. Wer pleite ist, wird ersetzt. Beim Aufstehen gehen deine Chips zurück aufs Konto. Rekord ist dein größter gewonnener Pot. Nur Spielgeld: nichts zu kaufen, nichts auszuzahlen.'},
  {id:'casino',n:'Casino',e:'🎰',c:'#a78bfa',u:'Chips',w:1,run:casino,t:['Spielgeld','Glück'],d:'Blackjack, Spielautomat, Roulette, Hoch/Tief und Würfel – mit Spielgeld.',h:'Du startest mit 1.000 Spielgeld. Wähle oben ein Spiel und tippe auf einen Chip für deinen Einsatz. Blackjack: Komm näher an 21 als die Bank, ohne drüber zu gehen – die Bank zieht bis 16, Blackjack zahlt 3:2. Automat: drei gleiche Symbole gewinnen, die Gewinne stehen unter den Walzen. Roulette: Chips auf Zahlen (×36), Dutzende (×3) oder Rot/Schwarz, Gerade/Ungerade, 1–18/19–36 (×2) legen; Rechtsklick nimmt einen Chip weg. Hoch/Tief: Rate, ob die nächste Karte höher oder tiefer ist, und zahle aus, wann du willst. Würfel: Liegt die Summe zweier Würfel unter, auf oder über 7? Wie im echten Casino gewinnt auf Dauer leicht die Bank. Ist das Konto leer, gibt es oben neues Spielgeld. Rekord ist dein höchster Kontostand. Nur Spielgeld: nichts zu kaufen, nichts auszuzahlen.'},
  {id:'snake',n:'Snake',e:'🐍',c:'#2fd37f',u:'Pkt.',run:snake,t:['Solo','Geschick'],L:{k:'snake',n:['Langsam','Normal','Schnell'],d:1,r:1,m:1},d:'Friss Äpfel, werde länger und stoß nirgends an.',h:'Steuerung: Pfeiltasten oder WASD, auf dem Handy wischen – die Richtung wechselt schon während der Wischbewegung, du musst den Finger nicht heben. Tasten werden sofort umgesetzt, schnelle Doppel-Kurven werden gemerkt, und kurz vor einer Wand bleibt dir ein Augenblick zum Ausweichen. Wand und eigener Körper sind tabu. P, Leertaste oder der Pause-Knopf halten das Spiel an – wenn du den Tab wechselst, pausiert es von selbst. Rekorde zählen je Tempo.'},
@@ -1382,11 +1548,11 @@ const G=[
  {id:'viergewinnt',n:'Vier gewinnt',e:'🔴',c:'#ffd23f',u:'Züge',run:four,t:['vs. Computer','Zu zweit'],L:{k:'four',n:['Leicht','Mittel','Schwer','Zu zweit'],d:1,r:1,m:1},d:'Bringe vier Scheiben in eine Reihe – gegen den Computer oder zu zweit.',h:'Tippe auf eine Spalte, um eine Scheibe fallen zu lassen. Wähle oben die Stärke des Computers oder „Zu zweit“. Rekord ist die kleinste Zahl eigener Züge bis zum Sieg, je Stufe.'},
  {id:'galgen',n:'Galgenmännchen',e:'🔤',c:'#c8f542',u:'Siege',run:hang,t:['Solo','Wörter'],d:'Errate das Wort, bevor das Männchen am Galgen hängt.',h:'Tippe die Buchstaben an oder nutze die Tastatur. Acht Fehler sind erlaubt. Über 100 Wörter warten auf dich.'}
 ];
-const NEW=['poker','casino'];
+const NEW=['drift','poker','casino'];
 migrate(G);
 function home(){
  const last=G.find(g=>g.id===st.get('fc-last')),pick=G[rnd(G.length)];
- const w=el('section','',`<div class="hero"><div><h1>Spielhalle</h1><p class="lead">Klassiker direkt im Browser: ohne Anmeldung, ohne Werbung. Deine Rekorde bleiben auf diesem Gerät gespeichert.</p><div class="chips"><span>${G.length} Spiele</span><span>Handy &amp; PC</span><span>Auch offline</span><span>Mit Sound</span></div><p class="cta">${last?`<a class="btn pri" href="#${last.id}">▶ Weiter: ${last.n}</a><a class="btn" href="#${pick.id}">🎲 Zufälliges Spiel</a>`:`<a class="btn pri" href="#${pick.id}">🎲 Zufälliges Spiel</a>`}</p></div><div class="float" aria-hidden="true"><i>🃏</i><i>🐍</i><i>🎰</i><i>🧠</i><i>💣</i><i>🔴</i></div></div>`),gr=el('div','grid');
+ const w=el('section','',`<div class="hero"><div><h1>Spielhalle</h1><p class="lead">Klassiker direkt im Browser: ohne Anmeldung, ohne Werbung. Deine Rekorde bleiben auf diesem Gerät gespeichert.</p><div class="chips"><span>${G.length} Spiele</span><span>Handy &amp; PC</span><span>Auch offline</span><span>Mit Sound</span></div><p class="cta">${last?`<a class="btn pri" href="#${last.id}">▶ Weiter: ${last.n}</a><a class="btn" href="#${pick.id}">🎲 Zufälliges Spiel</a>`:`<a class="btn pri" href="#${pick.id}">🎲 Zufälliges Spiel</a>`}</p></div><div class="float" aria-hidden="true"><i>🏎️</i><i>🃏</i><i>🐍</i><i>🎰</i><i>🧠</i><i>🔴</i></div></div>`),gr=el('div','grid');
  G.forEach(g=>{
   const a=el('a','card',`<div class="art" aria-hidden="true"><span class="em">${g.e}</span></div>${NEW.includes(g.id)?'<b class="badge">Neu</b>':''}<div class="cb"><h3>${g.n}</h3><div class="tags">${g.t.map(x=>`<span>${x}</span>`).join('')}</div><p>${g.d}</p><div class="meta"><small>${!g.u?'Ohne Rekord':bestVal(g)===null?'Noch kein Rekord':`🏆 ${bestTxt(g)}${g.L&&g.L.r?' · '+g.L.n[lvlOf(g)]:''}`}</small><span class="go" aria-hidden="true">Spielen →</span></div></div>`);
   a.href='#'+g.id;a.style.cssText='--c:'+g.c;gr.append(a)

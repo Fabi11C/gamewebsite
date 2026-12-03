@@ -69,7 +69,7 @@ async function run(viewport, tag) {
   // alter Rekord aus der Vorversion – muss in den Stufen-Rekord übernommen werden
   await page.addInitScript(() => { if (!sessionStorage.getItem('init')) { sessionStorage.setItem('init', 1); localStorage.clear(); localStorage.setItem('fc-snake', '7'); localStorage.setItem('fc-minesweeper', '99'); } });
   await page.goto(base + '/');
-  ok(await page.locator('.card').count() === 10, '10 Spielkarten');
+  ok(await page.locator('.card').count() === 11, '11 Spielkarten');
   ok(await page.evaluate(() => localStorage.getItem('fc-snake-1') === '7' && localStorage.getItem('fc-minesweeper-0') === '99' && localStorage.getItem('fc-snake') === null), 'alte Rekorde übernommen');
   ok((await page.locator('.card', { hasText: 'Snake' }).innerText()).includes('🏆 7 Pkt. · Normal'), 'Rekord auf der Karte sichtbar');
   await wait(600);
@@ -92,6 +92,27 @@ async function run(viewport, tag) {
   ok((await stat(page)).includes('Game over'), 'Snake: Game over erreicht');
   await noOverflow(page, 'Snake');
   if (shots) await page.screenshot({ path: `${shots}/${tag}-snake.png` });
+
+  // Nachtdrift: Start beim Loslassen, erste Kurve per Timing, Abflug, Neustart, Pause
+  await page.goto(base + '/#drift');
+  ok((await stat(page)).includes('Halten'), 'Nachtdrift: Startanzeige');
+  await page.keyboard.down('Space'); await wait(80);
+  ok(!(await stat(page)).startsWith('Punkte'), 'Nachtdrift: startet erst beim Loslassen');
+  await page.keyboard.up('Space');
+  await wait(2030); await page.keyboard.down('Space');
+  for (let i = 0; i < 60 && !(await stat(page)).includes('Abgeflogen'); i++) await wait(100);
+  await page.keyboard.up('Space');
+  const ds = await stat(page), dp = parseInt(ds.replace(/\D+/, ''), 10);
+  ok(ds.includes('Abgeflogen') && dp >= 1, `Nachtdrift: erste Kurve geschafft, dann abgeflogen („${ds}“)`);
+  ok((await page.locator('#bst').innerText()).includes('Pkt.'), 'Nachtdrift: Rekord gespeichert');
+  await wait(650); await page.locator('.dv').click();
+  ok((await stat(page)).startsWith('Punkte: 0'), 'Nachtdrift: Tippen startet neue Runde');
+  await page.keyboard.press('p');
+  ok((await stat(page)).startsWith('Pause'), 'Nachtdrift: P pausiert');
+  await page.locator('.dv').click();
+  ok((await stat(page)).startsWith('Punkte'), 'Nachtdrift: Tippen setzt fort');
+  await noOverflow(page, 'Nachtdrift');
+  if (shots) await page.screenshot({ path: `${shots}/${tag}-drift.png` });
 
   // 2048
   await page.goto(base + '/#2048');
@@ -290,7 +311,7 @@ async function run(viewport, tag) {
   await page.reload(); await wait(300);
   await ctx.setOffline(true);
   await page.reload();
-  ok(await page.locator('.card').count() === 10, 'Offline: Seite lädt aus dem Cache');
+  ok(await page.locator('.card').count() === 11, 'Offline: Seite lädt aus dem Cache');
   await ctx.setOffline(false);
   await ctx.close();
 }
