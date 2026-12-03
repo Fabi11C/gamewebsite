@@ -1,0 +1,5 @@
+# Cloudflare-Worker „games“ (games.fcerny.dev)
+# Vor dem Deploy bauen:  node tools/build.mjs
+name = "games"
+main = "dist/worker.js"
+compatibility_date = "2026-11-01"
