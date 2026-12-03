@@ -112,6 +112,24 @@ async function run(viewport, tag) {
   await page.locator('.dv').click();
   ok((await stat(page)).startsWith('Punkte'), 'Nachtdrift: Tippen setzt fort');
   await noOverflow(page, 'Nachtdrift');
+  // Vollbild an und aus (Knopf, Taste F, Esc darf nicht ins Menü springen)
+  await page.click('[data-u="f"]'); await wait(250);
+  const vp = page.viewportSize();
+  const fsz = await page.evaluate(() => { const c = document.querySelector('.dv'); return [!!document.querySelector('.dw.fs'), c.clientWidth, c.clientHeight]; });
+  ok(fsz[0] && Math.abs(fsz[1] - vp.width) <= 2 && Math.abs(fsz[2] - vp.height) <= 2, `Nachtdrift: Vollbild füllt den Bildschirm (${fsz[1]}×${fsz[2]})`);
+  await page.keyboard.press('Escape'); await wait(250);
+  ok(!(await page.locator('.dw.fs').count()) && (await page.evaluate(() => location.hash)) === '#drift', 'Nachtdrift: Esc beendet nur das Vollbild');
+  await page.keyboard.press('f'); await wait(150);
+  ok(await page.locator('.dw.fs').count() === 1, 'Nachtdrift: Taste F startet Vollbild');
+  await page.click('[data-u="f"]'); await wait(150);
+  ok(!(await page.locator('.dw.fs').count()) && (await page.locator('.cab .dw').count()) === 1, 'Nachtdrift: ✕ bringt das Spielfeld zurück');
+  // Ansicht von oben und wieder 3D
+  await page.click('[data-v="2d"]');
+  ok(await page.evaluate(() => localStorage.getItem('fc-drift-view')) === '2d', 'Nachtdrift: Ansicht „Von oben“ gespeichert');
+  await page.click('[data-v="3d"]');
+  // Vollbild beim Verlassen der Seite aufräumen
+  await page.click('[data-u="f"]'); await wait(150); await page.evaluate(() => { location.hash = '#2048'; }); await wait(250);
+  ok(!(await page.locator('.dw').count()) && !(await page.evaluate(() => document.body.classList.contains('fsl'))), 'Nachtdrift: Vollbild wird beim Verlassen aufgeräumt');
   if (shots) await page.screenshot({ path: `${shots}/${tag}-drift.png` });
 
   // 2048

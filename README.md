@@ -1,6 +1,6 @@
 # Spielhalle – games.fcerny.dev
 
-Elf Browserspiele in einem einzigen Cloudflare Worker – darunter Nachtdrift (Ein-Knopf-Drift im Zickzack), Poker gegen Bots und ein Casino (Blackjack, Spielautomat, Roulette, Hoch/Tief, Würfel). Keine Datenbank: Rekorde, Einstellungen und das Spielgeld-Konto bleiben im `localStorage` des Geräts.
+Elf Browserspiele in einem einzigen Cloudflare Worker – darunter Nachtdrift (Ein-Knopf-Drift im Zickzack, in 3D und mit Vollbild), Poker gegen Bots und ein Casino (Blackjack, Spielautomat, Roulette, Hoch/Tief, Würfel). Keine Datenbank: Rekorde, Einstellungen und das Spielgeld-Konto bleiben im `localStorage` des Geräts.
 
 **Nur Spielgeld:** Casino und Poker nutzen ein gemeinsames Konto mit Fantasie-Chips (Start 1.000, Nachschub per Knopf). Es gibt nichts zu kaufen und nichts auszuzahlen.
 
