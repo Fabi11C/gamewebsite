@@ -69,7 +69,7 @@ async function run(viewport, tag) {
   // alter Rekord aus der Vorversion – muss in den Stufen-Rekord übernommen werden
   await page.addInitScript(() => { if (!sessionStorage.getItem('init')) { sessionStorage.setItem('init', 1); localStorage.clear(); localStorage.setItem('fc-snake', '7'); localStorage.setItem('fc-minesweeper', '99'); } });
   await page.goto(base + '/');
-  ok(await page.locator('.card').count() === 9, '9 Spielkarten');
+  ok(await page.locator('.card').count() === 10, '10 Spielkarten');
   ok(await page.evaluate(() => localStorage.getItem('fc-snake-1') === '7' && localStorage.getItem('fc-minesweeper-0') === '99' && localStorage.getItem('fc-snake') === null), 'alte Rekorde übernommen');
   ok((await page.locator('.card', { hasText: 'Snake' }).innerText()).includes('🏆 7 Pkt. · Normal'), 'Rekord auf der Karte sichtbar');
   await wait(600);
@@ -179,21 +179,44 @@ async function run(viewport, tag) {
   ok(/Gewonnen|Verloren/.test(await stat(page)), 'Galgenmännchen zu Ende gespielt');
   await noOverflow(page, 'Galgen');
 
-  // Zufallsspiele
-  await page.goto(base + '/#luck');
-  ok(await page.locator('.best').isHidden(), 'Zufallsspiele: kein Rekord-Feld');
-  for (const m of ['dice', 'coin', 'card', 'wheel', 'numbers']) {
-    await page.click(`[data-m="${m}"]`);
-    await page.click('.luck > .btn'); await wait(800);
-    const r = await page.locator('.lres').innerText();
-    ok(r !== '–' && r !== '' && (await page.locator('.lhist span').count()) === 1, `Zufall ${m}: ${r.replace(/\n/g, ' ')}`);
+  // Casino: Spielgeld-Konto und alle fünf Spiele
+  const wal = async () => +(await page.locator('#wal').innerText()).replace(/\./g, '');
+  await page.goto(base + '/#casino');
+  ok(await wal() === 1000, 'Casino: Startguthaben 1.000');
+  ok(await page.locator('#refill').isHidden(), 'Casino: kein Nachschub-Knopf bei vollem Konto');
+  ok((await page.locator('.cab').innerText()).includes('Nur Spielgeld'), 'Casino: Hinweis „Nur Spielgeld“');
+  // Blackjack
+  await page.click('[data-t="bj"]');
+  await page.click('[data-a="deal"]');
+  for (let i = 0; i < 30; i++) {
+    if (await page.locator('[data-a="deal"]').count()) break;
+    if (await page.locator('[data-a="stand"]').count()) await page.click('[data-a="stand"]');
+    await wait(250);
   }
-  await page.click('[data-m="roulette"]');
+  const bjMsg = await page.locator('.felt .msg').innerText();
+  ok(bjMsg.length > 5 && await page.locator('[data-a="deal"]').count() === 1, `Blackjack: Runde gespielt („${bjMsg}“)`);
+  ok(await page.locator('.dh .pc.back').count() === 0, 'Blackjack: verdeckte Karte am Ende aufgedeckt');
+  await noOverflow(page, 'Blackjack');
+  // Automat: Konto = vorher − Einsatz + Gewinn
+  await page.click('[data-t="slot"]');
+  let w0 = await wal();
+  await page.click('[data-a="spin"]');
+  ok(await page.locator('[data-t="bj"]').isDisabled(), 'Automat: Spielwechsel während der Runde gesperrt');
+  await wait(1900);
+  const sr = await page.locator('.rres').innerText(), gain = +(sr.match(/Gewinn ([\d.]+)/)?.[1] || '0').replace(/\./g, '');
+  ok(await wal() === w0 - 10 + gain, `Automat: Abrechnung stimmt (${sr})`);
+  await noOverflow(page, 'Automat');
+  if (shots) await page.screenshot({ path: `${shots}/${tag}-slot.png`, fullPage: true });
+  // Roulette: zwei Chips, Rad, Abrechnung
+  await page.click('[data-t="rou"]');
   ok(await page.locator('.rn').count() === 37, 'Roulette: 37 Zahlen');
-  await page.click('.luck > .btn'); await wait(5800);
-  const res = await page.locator('.lres').innerText();
-  const n = parseInt(res, 10);
-  // Liegt die Kugel unter dem Zeiger und steht dort die Gewinnzahl?
+  w0 = await wal();
+  await page.click('[data-k="rd"]'); await page.click('[data-k="n17"]');
+  ok(await wal() === w0 - 20 && (await page.locator('.mk').count()) === 2, 'Roulette: Chips gesetzt');
+  await page.click('[data-a="spin"]'); await wait(5800);
+  const res = await page.locator('.rres').innerText(), n = parseInt(res, 10);
+  const red = [1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36].includes(n);
+  ok(await wal() === w0 - 20 + (red ? 20 : 0) + (n === 17 ? 360 : 0), `Roulette: Abrechnung stimmt (${res})`);
   const geo = await page.evaluate(() => {
     const c = r => { const b = r.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; };
     const ball = c(document.querySelector('.rb')), ptr = c(document.querySelector('.rp'));
@@ -203,19 +226,71 @@ async function run(viewport, tag) {
   });
   ok(geo.dx < 4, `Roulette: Kugel liegt unter dem Zeiger (Abweichung ${geo.dx.toFixed(1)} px)`);
   ok(geo.top === n, `Roulette: Zahl unter dem Zeiger (${geo.top}) = Ergebnis (${n})`);
-  await noOverflow(page, 'Zufall');
-  if (shots) await page.screenshot({ path: `${shots}/${tag}-luck.png`, fullPage: true });
+  ok(await page.locator(`[data-k="n${n}"].hit`).count() === 1, 'Roulette: Gewinnzahl markiert');
+  await noOverflow(page, 'Roulette');
+  if (shots) await page.screenshot({ path: `${shots}/${tag}-roulette.png`, fullPage: true });
+  // Hoch/Tief
+  await page.click('[data-t="hilo"]');
+  w0 = await wal();
+  await page.click('[data-a="start"]');
+  await page.click('[data-a="up"]:not([disabled]), [data-a="dn"]:not([disabled])');
+  if (await page.locator('[data-a="cash"]').count()) await page.click('[data-a="cash"]');
+  ok(await page.locator('[data-a="start"]').count() === 1 && (await page.locator('.hist .pc').count()) >= 1, `Hoch/Tief: Runde gespielt (${await page.locator('.felt .msg').innerText()})`);
+  await noOverflow(page, 'Hoch/Tief');
+  // Würfel
+  await page.click('[data-t="dice"]');
+  await page.click('[data-b="lo"]'); await wait(900);
+  ok((await page.locator('.felt .big').innerText()).includes('='), `Würfel: ${await page.locator('.felt .big').innerText()}`);
+  await noOverflow(page, 'Würfel');
+  // Leeres Konto: Nachschub
+  await page.evaluate(() => localStorage.setItem('fc-chips', '0'));
+  await page.reload();
+  ok(await page.locator('#refill').isVisible(), 'Leeres Konto: Nachschub-Knopf sichtbar');
+  await page.click('#refill');
+  ok(await wal() === 1000, 'Nachschub: +1.000 Spielgeld');
+
+  // Poker gegen Bots (mit reduzierter Bewegung läuft es schneller)
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(base + '/#poker');
+  w0 = await wal();
+  await page.click('[data-buy="400"]');
+  ok(await wal() === w0 - 400, 'Poker: Einstieg zieht 400 vom Konto ab');
+  ok(await page.locator('.seat').count() === 4 && (await page.locator('.seat.me .pc:not(.back)').count()) === 2, 'Poker: 4 Plätze, eigene Karten offen');
+  let hands = 0, raised = false;
+  for (let i = 0; i < 400 && hands < 3; i++) {
+    if (await page.locator('[data-buy]').count()) { hands++; ok(/pleite/.test(await page.locator('.pkm .msg').innerText()), `Poker: Hand ${hands} – pleite, Neueinstieg angeboten`); break; }
+    if (await page.locator('[data-a="next"]').count()) {
+      hands++;
+      ok(/gewinn|teil/.test(await page.locator('.pkm .msg').innerText()), `Poker: Hand ${hands} – ${await page.locator('.pkm .msg').innerText()}`);
+      if (hands === 1 && shots) await page.screenshot({ path: `${shots}/${tag}-poker.png`, fullPage: true });
+      if (hands < 3) await page.click('[data-a="next"]');
+      continue;
+    }
+    if (!raised && await page.locator('[data-q="1"]').count()) {
+      await page.click('[data-q="1"]'); await page.click('[data-a="raise"]'); raised = true;
+      ok(true, 'Poker: Pot-Erhöhung gesetzt');
+    } else if (await page.locator('[data-a="call"]').count()) await page.click('[data-a="call"]');
+    await wait(120);
+  }
+  ok(hands >= 1, `Poker: ${hands} Hände zu Ende gespielt`);
+  await noOverflow(page, 'Poker');
+  const stack = await page.locator('.seat.me .stk').count() ? +(await page.locator('.seat.me .stk').innerText()).replace(/\D/g, '') : 0;
+  w0 = await wal();
+  if (await page.locator('[data-a="leave"]').count()) await page.click('[data-a="leave"]');
+  ok(await wal() === w0 + stack && await page.locator('[data-buy]').count() >= 3, `Poker: Aufstehen bucht ${stack} zurück aufs Konto`);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 
   // Startseite: „Weiter“-Knopf
   await page.goto(base + '/');
-  ok((await page.locator('.cta').innerText()).includes('Weiter: Zufallsspiele'), 'Startseite: Weiterspielen-Knopf');
+  ok((await page.locator('.cta').innerText()).includes('Weiter: Poker'), 'Startseite: Weiterspielen-Knopf');
+  ok((await page.locator('.card', { hasText: 'Casino' }).innerText()).includes('🏆'), 'Casino-Rekord (höchster Kontostand) auf der Karte');
 
   // Offline: Service Worker liefert die Seite aus dem Cache
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.reload(); await wait(300);
   await ctx.setOffline(true);
   await page.reload();
-  ok(await page.locator('.card').count() === 9, 'Offline: Seite lädt aus dem Cache');
+  ok(await page.locator('.card').count() === 10, 'Offline: Seite lädt aus dem Cache');
   await ctx.setOffline(false);
   await ctx.close();
 }
