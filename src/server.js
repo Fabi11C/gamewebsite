@@ -71,7 +71,7 @@ async function api(request, env, url) {
       const account = await pr.json();
       if (!pr.ok || !account.token) throw new Error(account.err || 'Games-Profil konnte nicht erstellt werden.');
       const payload = JSON.stringify({u:account.u,token:account.token,uid:account.uid,c:account.c,at:account.at||0}).replace(/</g,'\\u003c');
-      const html = '<!doctype html><meta charset="utf-8"><title>Anmeldung erfolgreich</title><p>Du wirst bei Games angemeldet …</p><script>localStorage.setItem("fc-acct",'+JSON.stringify(payload)+');localStorage.setItem("fc-uid",'+JSON.stringify(account.uid)+');location.replace("/");</script>';
+      const html = '<!doctype html><meta charset="utf-8"><title>Anmeldung erfolgreich</title><p>Du wirst bei Games angemeldet …</p><script>sessionStorage.setItem("fc-sso-pending",'+JSON.stringify(payload)+');location.replace("/");</script>';
       return new Response(html,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','set-cookie':clear,'x-content-type-options':'nosniff'}});
     } catch (e) {
       return new Response('Anmeldung fehlgeschlagen: '+String(e.message||e).slice(0,180)+' <a href="/">Zurück</a>',{status:502,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','set-cookie':clear}});
