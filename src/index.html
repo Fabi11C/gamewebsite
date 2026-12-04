@@ -3145,8 +3145,13 @@ document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest
 addEventListener('hashchange',route);
 paintMe();
 route();
+let ssoLogin=false;
+try{
+ const pending=sessionStorage.getItem('fc-sso-pending');
+ if(pending){sessionStorage.removeItem('fc-sso-pending');const j=JSON.parse(pending);if(j&&j.token&&j.u&&j.uid){signedIn(j,false);ssoLogin=true}}
+}catch(e){}
 checkAch();
-if(ACC)apiCheck().then(ok=>ok&&pull());
+if(ACC&&!ssoLogin)apiCheck().then(ok=>ok&&pull());
 /* Offline-Unterstützung: Seite wird beim ersten Besuch zwischengespeichert */
 if('serviceWorker'in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));
 </script>
