@@ -38,6 +38,45 @@ const ACCT = /^\/api\/acct\/(check|register|login|me|save|logout|delete|reset)$/
 async function api(request, env, url) {
   const p = url.pathname, ok = !!(env && env.HUB && env.ROOMS);
   if (p === '/api/health') return J({ ok });
+  if (p === '/api/sso/start' && request.method === 'GET') {
+    if (!env.SSO_SECRET) return J({ err: 'SSO ist noch nicht konfiguriert.' }, 503);
+    const state = randHex(24), target = new URL('https://hs.fcerny.dev/api/sso/authorize');
+    target.searchParams.set('state', state);
+    target.searchParams.set('redirect_uri', 'https://games.fcerny.dev/api/sso/callback');
+    return new Response(null, { status: 302, headers: {
+      location: target.toString(),
+      'set-cookie': 'games_sso=' + state + '; Max-Age=300; Path=/api/sso/callback; Secure; HttpOnly; SameSite=Lax',
+      'cache-control': 'no-store'
+    }});
+  }
+  if (p === '/api/sso/callback' && request.method === 'GET') {
+    const q = url.searchParams, state = q.get('state') || '', code = q.get('code') || '';
+    const cookie = (request.headers.get('cookie') || '').split(';').map(x => x.trim()).find(x => x.startsWith('games_sso='));
+    const saved = cookie ? cookie.slice('games_sso='.length) : '';
+    const clear = 'games_sso=; Max-Age=0; Path=/api/sso/callback; Secure; HttpOnly; SameSite=Lax';
+    if (!env.SSO_SECRET || !/^[a-f0-9]{48}$/.test(state) || !/^[a-f0-9]{64}$/.test(code) || saved !== state)
+      return new Response('SSO-Anmeldung ungültig oder abgelaufen. Bitte erneut versuchen.', { status: 400, headers: { 'content-type':'text/plain; charset=utf-8', 'set-cookie':clear, 'cache-control':'no-store' }});
+    try {
+      const ex = await fetch('https://hs.fcerny.dev/api/sso/exchange', {
+        method:'POST', headers:{'content-type':'application/json','x-sso-secret':env.SSO_SECRET},
+        body:JSON.stringify({code,state})
+      });
+      const identity = await ex.json();
+      if (!ex.ok || !identity.id || !identity.name) throw new Error(identity.error || 'SchulPilot konnte das Konto nicht bestätigen.');
+      const hub = env.HUB.get(env.HUB.idFromName('global'));
+      const pr = await hub.fetch('https://hub/api/acct/sso-provision', {
+        method:'POST', headers:{'content-type':'application/json','x-sso-internal':'VERIFIED_BY_OUTER_WORKER'},
+        body:JSON.stringify({id:String(identity.id),name:String(identity.name)})
+      });
+      const account = await pr.json();
+      if (!pr.ok || !account.token) throw new Error(account.err || 'Games-Profil konnte nicht erstellt werden.');
+      const payload = JSON.stringify({u:account.u,token:account.token,uid:account.uid,c:account.c,at:account.at||0}).replace(/</g,'\\u003c');
+      const html = '<!doctype html><meta charset="utf-8"><title>Anmeldung erfolgreich</title><p>Du wirst bei Games angemeldet …</p><script>localStorage.setItem("fc-acct",'+JSON.stringify(payload)+');localStorage.setItem("fc-uid",'+JSON.stringify(account.uid)+');location.replace("/");<\\/script>';
+      return new Response(html,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','set-cookie':clear,'x-content-type-options':'nosniff'}});
+    } catch (e) {
+      return new Response('Anmeldung fehlgeschlagen: '+String(e.message||e).slice(0,180)+' <a href="/">Zurück</a>',{status:502,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','set-cookie':clear}});
+    }
+  }
   if (!ok) return J({ err: 'Online-Funktionen sind auf diesem Server noch nicht eingerichtet.' }, 503);
   if (p === '/api/lb' || p === '/api/lb/champs' || ACCT.test(p)) {
     const mt = request.method;
@@ -165,6 +204,28 @@ class Hub {
     try { d = JSON.parse((await req.text()) || '{}'); } catch (e) { return J({ err: 'Ungültige Daten' }, 400); }
     if (!d || typeof d !== 'object') return J({ err: 'Ungültige Daten' }, 400);
 
+    if (op === 'sso-provision') {
+      if (req.headers.get('x-sso-internal') !== 'VERIFIED_BY_OUTER_WORKER') return J({ err: 'Nicht erlaubt.' }, 403);
+      const id = String(d.id || '').slice(0, 128), display = cleanName(d.name || 'SchulPilot');
+      if (!id) return J({ err: 'Ungültige SchulPilot-ID.' }, 400);
+      let k = await S.get('sp:' + id), a = k ? await S.get('a:' + k) : null;
+      if (!a) {
+        const suffix = (await sha(id)).slice(0, 10).toUpperCase();
+        let u = 'SP_' + suffix;
+        while (await S.get('a:' + u.toLowerCase())) u = 'SP_' + randHex(5).toUpperCase();
+        k = u.toLowerCase();
+        const T = await this.mkTok(), uid = randHex(12);
+        a = { u, h: '', rh: '', uid, c: Date.now(), tk: [], provider: 'schoolpilot', externalId: id, displayName: display };
+        await this.attach(k, a, T.th);
+        await S.put({ ['a:' + k]: a, ['u:' + uid]: k, ['sp:' + id]: k });
+        return J({ token: T.tok, u, uid, c: a.c, at: 0 });
+      }
+      const T = await this.mkTok();
+      await this.attach(k, a, T.th);
+      await S.put('a:' + k, a);
+      const sv = await S.get('s:' + k);
+      return J({ token: T.tok, u: a.u, uid: a.uid, c: a.c, save: sv ? sv.save : null, at: sv ? sv.at : 0 });
+    }
     if (op === 'register') {
       const u = String(d.u || ''), k = u.toLowerCase();
       if (!USER_RE.test(u)) return J({ err: 'Benutzername: 3–16 Zeichen, nur Buchstaben, Ziffern und _ . -' }, 400);
