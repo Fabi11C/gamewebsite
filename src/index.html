@@ -574,6 +574,13 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var
 .aerr{min-height:1.2em;margin-top:6px;color:var(--bad);font-weight:700;font-size:.9rem}
 .atabs{margin-bottom:6px;justify-content:flex-start}
 .atabs .btn{padding:8px 14px;font-size:.88rem;box-shadow:0 3px 0 var(--sh)}
+.spbtn{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:14px 18px;border:0;border-radius:16px;background:linear-gradient(135deg,#4361ee,#3ec1ff);color:#fff;font:800 1.02rem system-ui,sans-serif;text-decoration:none;cursor:pointer;box-shadow:0 4px 0 #24318f;transition:transform .15s,box-shadow .15s}
+.spbtn:hover{transform:translateY(-2px)}.spbtn:active{transform:translateY(2px);box-shadow:0 1px 0 #24318f}
+.spbtn:focus-visible{outline:3px solid #ffd23f;outline-offset:2px}
+.spbtn small{display:block;font-weight:600;font-size:.76rem;opacity:.9}
+.spbox{display:flex;flex-direction:column;gap:8px;margin-bottom:6px}
+.spor{display:flex;align-items:center;gap:10px;color:var(--mut);font-size:.82rem;margin:8px 0 10px}.spor::before,.spor::after{content:"";flex:1;height:1px;background:var(--line)}
+.sptag{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;background:color-mix(in srgb,#3ec1ff 18%,var(--board));color:var(--fg);font-size:.78rem;font-weight:800}
 .perks{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:14px}
 .perks li{display:flex;gap:12px;align-items:flex-start}
 .perks li>span{flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:var(--board);font-size:1.2rem}
@@ -587,6 +594,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var
 .rcode{margin:14px 0;padding:16px;border-radius:16px;background:var(--board);border:2px dashed var(--c);text-align:center;font:800 clamp(1.05rem,4.6vw,1.6rem)/1.2 var(--mono,ui-monospace,monospace);letter-spacing:.08em;user-select:all;word-break:break-all}
 .chk{display:flex;gap:10px;align-items:center;margin:10px 0 12px;font-weight:700}
 .chk input{width:20px;height:20px;accent-color:var(--c)}
+details.ren{margin-top:18px}details.ren summary{cursor:pointer;font-weight:800}details.ren form{margin-top:10px}
 details.danger{margin-top:18px}
 details.danger summary{cursor:pointer;font-weight:800;color:var(--bad)}
 details.danger form{margin-top:10px}
@@ -2276,7 +2284,7 @@ let UID=(()=>{let u=st.get('fc-uid');if(!u||!/^[a-z0-9]{12,32}$/.test(u)){u=newU
 const setUid=u=>{UID=u;st.set('fc-uid',u)};
 /* Konto: {u: Name, t: Sitzungs-Token, uid, at: Stand der letzten Synchronisierung, c: erstellt} */
 let ACC=(()=>{try{const a=JSON.parse(st.get('fc-acct'));if(a&&typeof a.t==='string'&&a.u&&a.uid)return a}catch(e){}return null})(),
- syT=0,syBusy=false,syDirty=false,syPull=0,syErr='';
+ syT=0,syBusy=false,syDirty=false,syPull=0,syErr='',syPaint=null;
 if(ACC&&UID!==ACC.uid)setUid(ACC.uid);
 const saveAcc=()=>ACC?st.set('fc-acct',JSON.stringify(ACC)):st.del('fc-acct');
 const PDEF=()=>({xp:0,name:'',av:0,plays:{},wins:0,recs:0,hi:{},lo:{},ach:{},fav:[],seen:{},flags:{},login:{d:'',s:0},day:{d:'',prog:{},done:[],gs:[]},sent:{}});
@@ -2554,7 +2562,7 @@ async function push(ka){
   mergeIn(r.j.save,true,false);ACC.at=r.j.at;saveAcc();afterMerge()
  }
  syBusy=false;
- if(r.ok&&!r.j.conflict&&ACC){ACC.at=r.j.at;saveAcc();syErr='';return true}
+ if(r.ok&&!r.j.conflict&&ACC){ACC.at=r.j.at;saveAcc();syErr='';if(syPaint)syPaint();return true}
  if(ACC){syDirty=true;syErr=r.j.err||'Nicht gesichert';if(r.status===0||r.status===429||r.status>=500)syT=setTimeout(push,30000)}
  return false
 }
@@ -2564,7 +2572,7 @@ async function pull(){
  const r=await acctApi('me');syPull=Date.now();
  if(!r.ok||!ACC)return false;
  const j=r.j,at=j.at||0,newer=at>(ACC.at||0),before=JSON.stringify(snap());
- if(j.u)ACC.u=j.u;
+ if(j.u)ACC.u=j.u;if(j.sp!==undefined)ACC.sp=j.sp?1:0;
  if(j.save&&newer)mergeIn(j.save,true,false);
  ACC.at=Math.max(ACC.at||0,at);saveAcc();
  const now=JSON.stringify(snap());
@@ -2577,7 +2585,7 @@ function afterMerge(){
  if(cur==='profil'){cur=null;route()}else if(cur===''){const mc=$('.me-card');if(mc)mc.outerHTML=meCard();paintAcct()}
 }
 function signedIn(j,first){
- ACC={u:j.u,t:j.token,uid:j.uid,at:0,c:j.c};saveAcc();setUid(j.uid);
+ ACC={u:j.u,t:j.token,uid:j.uid,at:0,c:j.c,sp:j.sp?1:0};saveAcc();setUid(j.uid);
  PR.sent={};nameBad='';
  if(j.save)mergeIn(j.save,true,first);
  PR.name=j.u;ACC.at=j.at||0;saveAcc();
@@ -2587,6 +2595,18 @@ function signedIn(j,first){
 }
 function guest(){ACC=null;saveAcc();clearTimeout(syT);syDirty=false;setUid(newUid());PR.name='';PR.sent={};st.set('fc-prof',JSON.stringify(PR));paintMe();paintAcct()}
 function kicked(){if(!ACC)return;guest();toast('🔑','Abgemeldet','Bitte melde dich neu an.')}
+let ssoErr='';
+async function ssoFinish(j){
+ let me=null;
+ try{const r=await fetch('/api/acct/me',{headers:{authorization:'Bearer '+j.token},cache:'no-store'});if(r.ok)me=await r.json()}catch(e){}
+ if(!me){ssoErr='Die Anmeldung mit SchulPilot hat nicht geklappt – bitte versuch es nochmal.';if(cur==='konto'){cur=null;route()}return}
+ if(ACC&&ACC.uid!==me.uid)await logout();
+ /* neues Konto: Gast-Fortschritt übernehmen; bestehendes Konto: zusammenführen (besserer Wert zählt) */
+ signedIn({u:me.u||j.u,token:j.token,uid:me.uid||j.uid,c:me.c||j.c,sp:1,save:me.save,at:me.at||0},true);
+ beep.win();
+ toast('🎓',j.fresh?'Willkommen, '+esc(ACC.u)+'!':'Willkommen zurück, '+esc(ACC.u)+'!',j.fresh?'Dein Spielhalle-Konto ist mit SchulPilot verknüpft.':(me.save?'Dein Fortschritt ist geladen.':'Mit SchulPilot angemeldet.'),'ch');
+ if(cur==='konto'||cur===''){cur=null;route()}
+}
 /* Abmelden: Stand sichern, dann dieses Gerät leeren (gut für geteilte Geräte) */
 async function logout(){
  const ok=await push();
@@ -2598,8 +2618,8 @@ async function logout(){
  setUid(newUid());paintMe();return true
 }
 function acctBtn(){
- return ACC?`<a class="acct on" href="#konto" title="Konto verwalten"><span class="aci" aria-hidden="true">${AV[PR.av]||AV[0]}</span><span><b>${esc(ACC.u)} <i class="ok" aria-hidden="true">✓</i></b><small>☁️ Konto · synchronisiert</small></span></a>`
-  :`<a class="acct" href="#konto"><span class="aci" aria-hidden="true">👤</span><span><b>Konto erstellen</b><small>oder anmelden</small></span></a>`
+ return ACC?`<a class="acct on" href="#konto" title="Konto verwalten"><span class="aci" aria-hidden="true">${AV[PR.av]||AV[0]}</span><span><b>${esc(ACC.u)} <i class="ok" aria-hidden="true">✓</i></b><small>${ACC.sp?'🎓 SchulPilot':'☁️ Konto'} · synchronisiert</small></span></a>`
+  :`<a class="acct" href="#konto"><span class="aci" aria-hidden="true">👤</span><span><b>Anmelden</b><small>Konto oder SchulPilot</small></span></a>`
 }
 function paintAcct(){const a=$('.hero .acct');if(a)a.outerHTML=acctBtn()}
 document.addEventListener('visibilitychange',()=>{if(!ACC)return;if(document.visibilityState==='hidden'){if(syDirty)push(true)}else if(Date.now()-syPull>120000)pull()});
@@ -2724,12 +2744,12 @@ function pgLb(){
 function pgAcct(arg){
  const p=el('section','pg acc');app.replaceChildren(p);document.title='Konto – Spielhalle';
  let closed=false,tab=arg==='anmelden'?'login':arg==='vergessen'?'reset':'neu',ck=0,ckT=0;
- cleanup=()=>{closed=true;clearTimeout(ckT)};
+ cleanup=()=>{closed=true;clearTimeout(ckT);syPaint=null};
  const head=`<div class="bar"><a class="btn" href="#menu">← Menü</a><h2>👤 Konto</h2></div>`,
   PERKS=`<div class="panel"><h3>Was bringt ein Konto?</h3><ul class="perks">
   <li><span aria-hidden="true">☁️</span><div><b>Fortschritt auf allen Geräten</b><small>XP, Level, Erfolge, Rekorde, Tagesserie und Spielgeld – am Handy, Tablet und PC.</small></div></li>
   <li><span aria-hidden="true">🔒</span><div><b>Dein Name gehört dir</b><small>Niemand sonst kann ihn in der Rangliste benutzen. Dort steht ein <i class="ok" aria-label="Haken">✓</i> hinter deinem Namen.</small></div></li>
-  <li><span aria-hidden="true">✉️</span><div><b>Keine E-Mail nötig</b><small>Nur Benutzername und Passwort. Für den Notfall bekommst du einen Wiederherstellungscode.</small></div></li>
+  <li><span aria-hidden="true">🎓</span><div><b>Mit SchulPilot oder ohne E-Mail</b><small>Melde dich mit einem Klick über dein SchulPilot-Konto an – oder nur mit Benutzername und Passwort (dann bekommst du für den Notfall einen Wiederherstellungscode).</small></div></li>
   <li><span aria-hidden="true">🎮</span><div><b>Freiwillig</b><small>Alle Spiele gehen weiterhin auch ohne Konto.</small></div></li></ul></div>`,
   q=s=>p.querySelector(s),
   pw=(id,ac,lbl)=>`<label for="${id}">${lbl}</label><div class="pwr"><input id="${id}" type="password" autocomplete="${ac}" maxlength="128" required><button type="button" class="btn eye" data-eye="${id}" aria-label="Passwort anzeigen" aria-pressed="false">👁</button></div>`,
@@ -2760,18 +2780,19 @@ function pgAcct(arg){
    login:`<label for="au">Benutzername</label><input id="au" autocomplete="username" maxlength="16" required autocapitalize="off" spellcheck="false">
     ${pw('ap','current-password','Passwort')}
     <p class="note">Dein Fortschritt auf diesem Gerät wird mit dem Konto zusammengeführt – es zählt jeweils der bessere Wert.</p>
-    <button class="btn pri">Anmelden</button><button type="button" class="btn" id="schoolpilot-login">Mit SchulPilot anmelden</button>`,
+    <button class="btn pri">Anmelden</button>`,
    reset:`<p class="mut small">Mit dem Wiederherstellungscode, den du beim Erstellen des Kontos bekommen hast, setzt du ein neues Passwort. Danach bekommst du einen neuen Code.</p>
     <label for="au">Benutzername</label><input id="au" autocomplete="username" maxlength="16" required autocapitalize="off" spellcheck="false">
     <label for="ac">Wiederherstellungscode</label><input id="ac" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="24" placeholder="XXXX-XXXX-XXXX-XXXX" required>
     ${pw('ap','new-password','Neues Passwort')}${pw('ap2','new-password','Neues Passwort wiederholen')}
     <button class="btn pri">Neues Passwort setzen</button>`
   };
-  p.innerHTML=head+`<div class="accw"><div class="panel hi"><div class="seg atabs" role="tablist" aria-label="Konto">${T.map(([k,n])=>`<button class="btn${k===tab?' on':''}" role="tab" aria-selected="${k===tab}" data-t="${k}">${n}</button>`).join('')}</div>
+  const spErr=ssoErr;ssoErr='';
+  p.innerHTML=head+`<div class="accw"><div class="panel hi">${tab==='reset'?'':`<div class="spbox"><a class="spbtn" href="/api/sso/start" id="splogin"><span aria-hidden="true">🎓</span><span>Mit SchulPilot anmelden<small>Kein neues Passwort nötig – dein Fortschritt wird übernommen</small></span></a>${spErr?`<p class="aerr" role="alert">${esc(spErr)}</p>`:''}</div><div class="spor">oder mit Benutzername und Passwort</div>`}<div class="seg atabs" role="tablist" aria-label="Konto">${T.map(([k,n])=>`<button class="btn${k===tab?' on':''}" role="tab" aria-selected="${k===tab}" data-t="${k}">${n}</button>`).join('')}</div>
    <form class="af" id="af" novalidate>${F[tab]}<p class="aerr" id="aerr" role="alert"></p></form></div>${PERKS}</div>`;
+  const spl=q('#splogin');if(spl)spl.onclick=()=>{spl.style.opacity='.7';spl.querySelector('small').textContent='Weiterleitung zu SchulPilot …'};
   q('.atabs').onclick=e=>{const b=e.target.closest('[data-t]');if(!b)return;tab=b.dataset.t;out();const i=q('#au');if(i)i.focus()};
   const f=q('#af'),au=q('#au'),ap=q('#ap'),ap2=q('#ap2'),btn=$('.pri',f),lbl=btn.textContent;
-  const schoolPilotLogin=q('#schoolpilot-login');if(schoolPilotLogin)schoolPilotLogin.onclick=()=>{location.href='/api/sso/start'};
   for(const i of f.querySelectorAll('input'))i.addEventListener('input',()=>{i.removeAttribute('aria-invalid');err()});
   const bad=(i,t)=>{i.setAttribute('aria-invalid','true');i.focus();err(t);return true};
   if(tab==='neu'){
@@ -2831,24 +2852,33 @@ function pgAcct(arg){
  function inView(up){
   scrollTo(0,0);
   const L=lvl(PR.xp),when=t=>new Date(t).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'});
-  p.innerHTML=head+`<div class="accw"><div class="panel hi"><div class="accn"><span class="av" aria-hidden="true">${AV[PR.av]||AV[0]}</span><div><h3>${esc(ACC.u)} <i class="ok" aria-label="Konto">✓</i></h3><p class="mut">Level ${L.n} · ${title(L.n)}${ACC.c?' · Konto seit '+new Date(ACC.c).toLocaleDateString('de-DE'):''}</p></div></div>
+  p.innerHTML=head+`<div class="accw"><div class="panel hi"><div class="accn"><span class="av" aria-hidden="true">${AV[PR.av]||AV[0]}</span><div><h3>${esc(ACC.u)} <i class="ok" aria-label="Konto">✓</i></h3><p class="mut">Level ${L.n} · ${title(L.n)}${ACC.c?' · Konto seit '+new Date(ACC.c).toLocaleDateString('de-DE'):''}</p>${ACC.sp?'<span class="sptag">🎓 Mit SchulPilot verknüpft</span>':''}</div></div>
    <p class="syn" id="syn" aria-live="polite"></p>
    <p class="acts"><button class="btn pri" id="sync">☁️ Jetzt synchronisieren</button><a class="btn" href="#profil">🦊 Profil &amp; Avatar</a><button class="btn" id="out">🚪 Abmelden</button></p>
    <small class="mut">Beim Abmelden wird dein Fortschritt im Konto gesichert und von diesem Gerät entfernt – praktisch an geteilten Geräten. Melde dich einfach wieder an, um weiterzuspielen.</small>
-   <details class="danger"><summary>Konto löschen</summary><form id="del" class="af" novalidate><p class="mut small">Löscht dein Konto, den gesicherten Spielstand und deine Einträge in der Rangliste. Das lässt sich nicht rückgängig machen. Auf diesem Gerät spielst du danach als Gast weiter.</p>${pw('dp','current-password','Passwort zur Bestätigung')}<button class="btn bad">Konto endgültig löschen</button><p class="aerr" id="aerr" role="alert"></p></form></details></div>
+   <details class="ren"${ACC.sp&&/_[0-9A-F]{3,4}$/.test(ACC.u)?' open':''}><summary>✏️ Benutzernamen ändern</summary><form id="ren" class="af" novalidate>${ACC.sp?'<p class="mut small">Dein Name wurde bei der SchulPilot-Anmeldung automatisch vergeben. Du kannst dir hier einen eigenen aussuchen – er steht so in der Rangliste, nimm lieber nicht deinen echten Namen.</p>':''}<label for="rn">Neuer Benutzername</label><input id="rn" autocomplete="username" maxlength="16" required autocapitalize="off" spellcheck="false" value="${esc(ACC.u)}"><small class="hint">3–16 Zeichen: Buchstaben, Ziffern, _ . -${ACC.sp?'':' · Danach meldest du dich mit dem neuen Namen an.'}</small><button class="btn pri">Namen speichern</button><p class="aerr" id="rerr" role="alert"></p></form></details>
+   <details class="danger"><summary>Konto löschen</summary><form id="del" class="af" novalidate><p class="mut small">Löscht dein Konto, den gesicherten Spielstand und deine Einträge in der Rangliste. Das lässt sich nicht rückgängig machen. Auf diesem Gerät spielst du danach als Gast weiter.${ACC.sp?' Dein SchulPilot-Konto selbst bleibt bestehen.':''}</p>${ACC.sp?`<label for="dp">Tippe zur Bestätigung <b>${esc(ACC.u)}</b> ein</label><input id="dp" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="16" required>`:pw('dp','current-password','Passwort zur Bestätigung')}<button class="btn bad">Konto endgültig löschen</button><p class="aerr" id="aerr" role="alert"></p></form></details></div>
    <div class="panel"><h3>So funktioniert's</h3><ul class="perks">
-   <li><span aria-hidden="true">🔄</span><div><b>Automatisch</b><small>Nach jeder Runde wird dein Stand gesichert. Auf einem anderen Gerät einfach mit demselben Namen anmelden.</small></div></li>
+   <li><span aria-hidden="true">🔄</span><div><b>Automatisch</b><small>Nach jeder Runde wird dein Stand gesichert. Auf einem anderen Gerät einfach ${ACC.sp?'wieder mit SchulPilot':'mit demselben Namen'} anmelden.</small></div></li>
    <li><span aria-hidden="true">🏆</span><div><b>Bester Wert zählt</b><small>Spielst du auf zwei Geräten, werden Rekorde, XP und Erfolge zusammengeführt.</small></div></li>
    <li><span aria-hidden="true">🔒</span><div><b>Geschützter Name</b><small>In der Rangliste stehst du mit <i class="ok" aria-label="Haken">✓</i>. Niemand sonst kann „${esc(ACC.u)}“ benutzen.</small></div></li></ul></div></div>`;
-  const syn=q('#syn'),paint=t=>{syn.textContent=t||(!up?'📴 Server gerade nicht erreichbar – dein Stand wird später gesichert.':syErr?'⚠️ '+syErr:ACC.at?'✅ Zuletzt gesichert: '+when(ACC.at):'⏳ Noch nicht gesichert')};paint();
+  const syn=q('#syn'),paint=t=>{syn.textContent=t||(!up?'📴 Server gerade nicht erreichbar – dein Stand wird später gesichert.':syErr?'⚠️ '+syErr:ACC.at?'✅ Zuletzt gesichert: '+when(ACC.at):'⏳ Noch nicht gesichert')};paint();syPaint=()=>{if(!closed&&syn.isConnected){up=true;paint()}};
   q('#sync').onclick=async e=>{const b=e.currentTarget;busy(b,true,'☁️ Synchronisiere …');apiOk=null;up=await apiCheck();
    const ok=up&&await pull()&&(syDirty?await push():true);if(closed||!ACC)return;busy(b,false,'☁️ Jetzt synchronisieren');paint();
    toast(ok?'☁️':'📴',ok?'Synchronisiert':'Gerade nicht möglich',ok?'Dein Stand ist auf allen Geräten aktuell.':'Versuch es später nochmal.')};
   q('#out').onclick=async e=>{if(!confirm('Abmelden? Dein Fortschritt bleibt im Konto gesichert, auf diesem Gerät spielst du danach als Gast.'))return;const b=e.currentTarget;busy(b,true,'🚪 Melde ab …');
    const ok=await logout();if(closed)return;if(!ok){busy(b,false,'🚪 Abmelden');return}toast('👋','Abgemeldet','Bis bald!');tab='login';out()};
-  q('#del').onsubmit=async e=>{e.preventDefault();err();const i=q('#dp'),b=$('.bad',e.currentTarget);if(!i.value){i.focus();return err('Bitte gib dein Passwort ein.')}
+  q('#ren').onsubmit=async e=>{e.preventDefault();const i=q('#rn'),b=$('.pri',e.currentTarget),re=q('#rerr'),u=i.value.trim();re.textContent='';
+   if(u===ACC.u){re.textContent='Das ist schon dein Name.';return}
+   if(!USER_RE.test(u)){i.focus();re.textContent='Benutzername: 3–16 Zeichen, nur Buchstaben, Ziffern und _ . -';return}
+   busy(b,true,'Speichere …');const r=await acctApi('rename','POST',{u});if(closed)return;busy(b,false,'Namen speichern');
+   if(!r.ok){re.textContent=r.j.err||'Das hat nicht geklappt.';i.select();return}
+   ACC.u=r.j.u;PR.name=r.j.u;saveAcc();PR.sent={};st.set('fc-prof',JSON.stringify(PR));paintMe();
+   toast('✏️','Name geändert','Du heißt jetzt '+esc(r.j.u)+'.','ch');inView(up)};
+  q('#del').onsubmit=async e=>{e.preventDefault();err();const i=q('#dp'),b=$('.bad',e.currentTarget);if(!i.value){i.focus();return err(ACC.sp?'Bitte tippe deinen Benutzernamen ein.':'Bitte gib dein Passwort ein.')}
+   if(ACC.sp&&i.value.trim().toLowerCase()!==ACC.u.toLowerCase()){i.focus();return err('Der Name stimmt nicht – tippe „'+ACC.u+'“ ein.')}
    if(!confirm('Konto „'+ACC.u+'“ wirklich endgültig löschen?'))return;
-   busy(b,true,'Lösche …');const r=await acctApi('delete','POST',{p:i.value},{nokick:true});if(closed)return;busy(b,false,'Konto endgültig löschen');
+   busy(b,true,'Lösche …');const r=await acctApi('delete','POST',ACC.sp?{confirm:i.value.trim()}:{p:i.value},{nokick:true});if(closed)return;busy(b,false,'Konto endgültig löschen');
    if(!r.ok){err(r.j.err||'Das hat nicht geklappt.');i.select();return}
    guest();toast('🗑️','Konto gelöscht','Du spielst jetzt als Gast weiter.');tab='neu';out()}
  }
@@ -3145,13 +3175,12 @@ document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest
 addEventListener('hashchange',route);
 paintMe();
 route();
-let ssoLogin=false;
-try{
- const pending=sessionStorage.getItem('fc-sso-pending');
- if(pending){sessionStorage.removeItem('fc-sso-pending');const j=JSON.parse(pending);if(j&&j.token&&j.u&&j.uid){signedIn(j,false);ssoLogin=true}}
-}catch(e){}
+/* Rückkehr von der SchulPilot-Anmeldung: Token übernehmen, gesicherten Stand holen und mit dem Gast-Fortschritt zusammenführen */
+let ssoJ=null;
+try{const pending=sessionStorage.getItem('fc-sso-pending');if(pending){sessionStorage.removeItem('fc-sso-pending');const j=JSON.parse(pending);if(j&&/^[0-9a-f]{64}$/.test(j.token)&&j.u&&j.uid)ssoJ=j}}catch(e){}
 checkAch();
-if(ACC&&!ssoLogin)apiCheck().then(ok=>ok&&pull());
+if(ssoJ)ssoFinish(ssoJ);
+else if(ACC)apiCheck().then(ok=>ok&&pull());
 /* Offline-Unterstützung: Seite wird beim ersten Besuch zwischengespeichert */
 if('serviceWorker'in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));
 </script>

@@ -33,20 +33,34 @@ const LB = {
   galgen: { n: 1, max: 1e5 }
 };
 const TOP = 100;
-const ACCT = /^\/api\/acct\/(check|register|login|me|save|logout|delete|reset)$/;
+const ACCT = /^\/api\/acct\/(check|register|login|me|save|logout|delete|reset|rename)$/;
+
+/* SchulPilot-Anmeldung (SSO über hs.fcerny.dev) */
+const SSO_BASE = 'https://hs.fcerny.dev', SSO_REDIRECT = 'https://games.fcerny.dev/api/sso/callback';
+const escH = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+/* kleine, eigenständige Seite für Weiterleitung und Fehler beim SSO */
+function ssoPage(title, text, status, cookie, js) {
+  const html = '<!DOCTYPE html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>' + escH(title) + ' – Spielhalle</title>' +
+    '<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0a1f;color:#f5f3ff;font:17px/1.5 system-ui,sans-serif;text-align:center;padding:1rem;box-sizing:border-box}main{max-width:28rem}h1{font-size:1.5rem;margin:.4rem 0}p{color:#c9c3ee}a{display:inline-block;margin:.3rem;padding:.6rem 1.1rem;border-radius:.7rem;background:#ffb703;color:#1b1430;font-weight:700;text-decoration:none}a.s{background:#2a2552;color:#f5f3ff}</style>' +
+    '<main><p style="font-size:3.2rem;margin:0">' + (js ? '🎓' : '⚠️') + '</p><h1>' + escH(title) + '</h1><p>' + escH(text) + '</p>' +
+    (js ? '<script>' + js + '</script>' : '<p><a href="/api/sso/start">Nochmal versuchen</a><a class="s" href="/#konto">Zur Spielhalle</a></p>') + '</main></html>';
+  const h = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...SEC };
+  if (cookie) h['set-cookie'] = cookie;
+  return new Response(html, { status, headers: h });
+}
 
 async function api(request, env, url) {
   const p = url.pathname, ok = !!(env && env.HUB && env.ROOMS);
   if (p === '/api/health') return J({ ok });
   if (p === '/api/sso/start' && request.method === 'GET') {
-    if (!env.SSO_SECRET) return J({ err: 'SSO ist noch nicht konfiguriert.' }, 503);
-    const state = randHex(24), target = new URL('https://hs.fcerny.dev/api/sso/authorize');
+    if (!env.SSO_SECRET) return ssoPage('SchulPilot-Anmeldung ist gerade nicht verfügbar', 'Die Anmeldung mit SchulPilot ist auf diesem Server noch nicht eingerichtet. Du kannst trotzdem spielen oder ein normales Konto benutzen.', 503);
+    const state = randHex(24), target = new URL(SSO_BASE + '/api/sso/authorize');
     target.searchParams.set('state', state);
-    target.searchParams.set('redirect_uri', 'https://games.fcerny.dev/api/sso/callback');
+    target.searchParams.set('redirect_uri', SSO_REDIRECT);
     return new Response(null, { status: 302, headers: {
       location: target.toString(),
-      'set-cookie': 'games_sso=' + state + '; Max-Age=300; Path=/api/sso/callback; Secure; HttpOnly; SameSite=Lax',
-      'cache-control': 'no-store'
+      'set-cookie': 'games_sso=' + state + '; Max-Age=600; Path=/api/sso/callback; Secure; HttpOnly; SameSite=Lax',
+      'cache-control': 'no-store', ...SEC
     }});
   }
   if (p === '/api/sso/callback' && request.method === 'GET') {
@@ -54,27 +68,31 @@ async function api(request, env, url) {
     const cookie = (request.headers.get('cookie') || '').split(';').map(x => x.trim()).find(x => x.startsWith('games_sso='));
     const saved = cookie ? cookie.slice('games_sso='.length) : '';
     const clear = 'games_sso=; Max-Age=0; Path=/api/sso/callback; Secure; HttpOnly; SameSite=Lax';
-    if (!env.SSO_SECRET || !/^[a-f0-9]{48}$/.test(state) || !/^[a-f0-9]{64}$/.test(code) || saved !== state)
-      return new Response('SSO-Anmeldung ungültig oder abgelaufen. Bitte erneut versuchen.', { status: 400, headers: { 'content-type':'text/plain; charset=utf-8', 'set-cookie':clear, 'cache-control':'no-store' }});
+    if (q.get('error')) return ssoPage('Anmeldung abgebrochen', 'Die Anmeldung bei SchulPilot wurde abgebrochen. Du kannst es jederzeit nochmal versuchen.', 400, clear);
+    if (!env.SSO_SECRET || !/^[a-f0-9]{48}$/.test(state) || !/^[a-f0-9]{64}$/.test(code) || !same(saved, state))
+      return ssoPage('Anmeldung abgelaufen', 'Die SchulPilot-Anmeldung ist ungültig oder abgelaufen (nach 10 Minuten). Bitte versuch es noch einmal.', 400, clear);
+    if (!ok) return ssoPage('Konten nicht verfügbar', 'Die Online-Funktionen sind auf diesem Server noch nicht eingerichtet.', 503, clear);
     try {
-      const ex = await fetch('https://hs.fcerny.dev/api/sso/exchange', {
-        method:'POST', headers:{'content-type':'application/json','x-sso-secret':env.SSO_SECRET},
-        body:JSON.stringify({code,state})
+      const ex = await fetch(SSO_BASE + '/api/sso/exchange', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-sso-secret': env.SSO_SECRET },
+        body: JSON.stringify({ code, state })
       });
-      const identity = await ex.json();
-      if (!ex.ok || !identity.id || !identity.name) throw new Error(identity.error || 'SchulPilot konnte das Konto nicht bestätigen.');
+      let identity = {};
+      try { identity = await ex.json(); } catch (e) {}
+      if (!ex.ok || !identity || !identity.id || !identity.name) throw new Error('SchulPilot konnte dein Konto nicht bestätigen.');
       const hub = env.HUB.get(env.HUB.idFromName('global'));
       const pr = await hub.fetch('https://hub/api/acct/sso-provision', {
-        method:'POST', headers:{'content-type':'application/json','x-sso-internal':'VERIFIED_BY_OUTER_WORKER'},
-        body:JSON.stringify({id:String(identity.id),name:String(identity.name)})
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-sso-internal': 'VERIFIED_BY_OUTER_WORKER' },
+        body: JSON.stringify({ id: String(identity.id), name: String(identity.name) })
       });
       const account = await pr.json();
-      if (!pr.ok || !account.token) throw new Error(account.err || 'Games-Profil konnte nicht erstellt werden.');
-      const payload = JSON.stringify({u:account.u,token:account.token,uid:account.uid,c:account.c,at:account.at||0}).replace(/</g,'\\u003c');
-      const html = '<!doctype html><meta charset="utf-8"><title>Anmeldung erfolgreich</title><p>Du wirst bei Games angemeldet …</p><script>sessionStorage.setItem("fc-sso-pending",'+JSON.stringify(payload)+');location.replace("/");</script>';
-      return new Response(html,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','set-cookie':clear,'x-content-type-options':'nosniff'}});
+      if (!pr.ok || !account.token) throw new Error(account.err || 'Das Spielhalle-Konto konnte nicht angelegt werden.');
+      /* Übergabe an die Seite über sessionStorage (gleicher Ursprung); der Spielstand wird danach mit dem Token geholt */
+      const payload = { u: account.u, token: account.token, uid: account.uid, c: account.c, sp: 1, fresh: account.fresh ? 1 : 0 };
+      const js = 'try{sessionStorage.setItem("fc-sso-pending",' + JSON.stringify(JSON.stringify(payload)) + ')}catch(e){}location.replace("/#konto")';
+      return ssoPage('Anmeldung erfolgreich', 'Du wirst zur Spielhalle weitergeleitet …', 200, clear, js.replace(/</g, '\\u003c'));
     } catch (e) {
-      return new Response('Anmeldung fehlgeschlagen: '+String(e.message||e).slice(0,180)+' <a href="/">Zurück</a>',{status:502,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','set-cookie':clear}});
+      return ssoPage('Anmeldung fehlgeschlagen', String((e && e.message) || e).slice(0, 180) + ' Bitte versuch es später nochmal.', 502, clear);
     }
   }
   if (!ok) return J({ err: 'Online-Funktionen sind auf diesem Server noch nicht eingerichtet.' }, 503);
@@ -197,7 +215,7 @@ class Hub {
       const A = await this.auth(req);
       if (!A) return J({ err: 'Bitte neu anmelden.' }, 401);
       const sv = await S.get('s:' + A.k);
-      return J({ u: A.a.u, uid: A.a.uid, c: A.a.c, save: sv ? sv.save : null, at: sv ? sv.at : 0 });
+      return J({ u: A.a.u, uid: A.a.uid, c: A.a.c, save: sv ? sv.save : null, at: sv ? sv.at : 0, sp: A.a.provider === 'schoolpilot' ? 1 : 0 });
     }
     if (req.method === 'GET') return J({ err: 'Methode nicht erlaubt' }, 405);
     let d;
@@ -219,13 +237,14 @@ class Hub {
         a = { u, h: '', rh: '', uid, c: Date.now(), tk: [], provider: 'schoolpilot', externalId: id, displayName: display };
         await this.attach(k, a, T.th);
         await S.put({ ['a:' + k]: a, ['u:' + uid]: k, ['sp:' + id]: k });
-        return J({ token: T.tok, u, uid, c: a.c, at: 0 });
+        return J({ token: T.tok, u, uid, c: a.c, at: 0, sp: 1, fresh: 1 });
       }
       const T = await this.mkTok();
       await this.attach(k, a, T.th);
+      a.displayName = display;
       await S.put('a:' + k, a);
       const sv = await S.get('s:' + k);
-      return J({ token: T.tok, u: a.u, uid: a.uid, c: a.c, save: sv ? sv.save : null, at: sv ? sv.at : 0 });
+      return J({ token: T.tok, u: a.u, uid: a.uid, c: a.c, save: sv ? sv.save : null, at: sv ? sv.at : 0, sp: 1 });
     }
     if (op === 'register') {
       const u = String(d.u || ''), k = u.toLowerCase();
@@ -267,7 +286,7 @@ class Hub {
       if (op === 'reset') { await this.dropTokens(cur); cur.h = h; cur.rh = rh; }
       await this.attach(k, cur, T.th); await S.put('a:' + k, cur);
       const sv = await S.get('s:' + k);
-      return J({ token: T.tok, u: cur.u, uid: cur.uid, code, c: cur.c, save: sv ? sv.save : null, at: sv ? sv.at : 0 });
+      return J({ token: T.tok, u: cur.u, uid: cur.uid, code, c: cur.c, save: sv ? sv.save : null, at: sv ? sv.at : 0, sp: cur.provider === 'schoolpilot' ? 1 : 0 });
     }
     const A = await this.auth(req);
     if (!A) return J({ err: 'Bitte neu anmelden.' }, 401);
@@ -288,12 +307,41 @@ class Hub {
       await S.delete('t:' + A.th); await S.put('a:' + A.k, A.a);
       return J({ ok: true });
     }
+    if (op === 'rename') {
+      /* Benutzernamen ändern (z. B. den automatisch vergebenen SchulPilot-Namen) */
+      const u = String(d.u || '').trim(), nk = u.toLowerCase();
+      if (!USER_RE.test(u)) return J({ err: 'Benutzername: 3–16 Zeichen, nur Buchstaben, Ziffern und _ . -' }, 400);
+      if (RESERVED.includes(nk)) return J({ err: 'Dieser Name ist reserviert.' }, 409);
+      if (this.limited('ren:' + A.k, 5, 3600000)) return J({ err: 'Zu viele Namensänderungen – bitte später nochmal.' }, 429);
+      const a = A.a;
+      if (u === a.u) return J({ ok: true, u });
+      if (nk !== A.k && await S.get('a:' + nk)) return J({ err: 'Der Name ist schon vergeben.' }, 409);
+      a.u = u;
+      if (nk !== A.k) {
+        const sv = await S.get('s:' + A.k), put = { ['a:' + nk]: a, ['u:' + a.uid]: nk };
+        if (sv) put['s:' + nk] = sv;
+        if (a.externalId) put['sp:' + a.externalId] = nk;
+        for (const th of a.tk) { const t = await S.get('t:' + th); if (t) { t.k = nk; put['t:' + th] = t; } }
+        await S.put(put);
+        await S.delete(['a:' + A.k, 's:' + A.k]);
+      } else await S.put('a:' + nk, a);
+      /* Ranglisten-Einträge gleich mit umbenennen */
+      for (const g of Object.keys(LB)) for (let l = 0; l < LB[g].n; l++) {
+        const key = g + ':' + l, b = await this.board(key), e = b.find(x => x.u === a.uid);
+        if (e && e.n !== u) { e.n = u; await S.put('b:' + key, b); }
+      }
+      return J({ ok: true, u });
+    }
     if (op === 'delete') {
       if (this.limited('login:u:' + A.k, 10, 600000)) return J({ err: 'Zu viele Versuche – warte ein paar Minuten.' }, 429);
-      if (!(await checkPw(String(d.p || ''), A.a.h))) return J({ err: 'Das Passwort stimmt nicht.' }, 403);
+      /* SchulPilot-Konten haben kein Passwort: Bestätigung durch Eintippen des Benutzernamens */
+      if (A.a.provider === 'schoolpilot' && !A.a.h) {
+        if (String(d.confirm || '').trim().toLowerCase() !== A.k) return J({ err: 'Bitte tippe zur Bestätigung deinen Benutzernamen ein.' }, 403);
+      } else if (!(await checkPw(String(d.p || ''), A.a.h))) return J({ err: 'Das Passwort stimmt nicht.' }, 403);
       const a = await S.get('a:' + A.k); if (!a) return J({ ok: true });
       await this.dropTokens(a);
       await S.delete(['a:' + A.k, 's:' + A.k, 'u:' + a.uid]);
+      if (a.externalId) await S.delete('sp:' + a.externalId);
       for (const g of Object.keys(LB)) for (let l = 0; l < LB[g].n; l++) {
         const key = g + ':' + l, b = await this.board(key), i = b.findIndex(e => e.u === a.uid);
         if (i >= 0) { b.splice(i, 1); await S.put('b:' + key, b); }

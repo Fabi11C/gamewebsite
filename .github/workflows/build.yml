@@ -17,3 +17,5 @@ jobs:
         run: node tools/build.mjs
       - name: Check Worker syntax
         run: node --check dist/worker.js
+      - name: Account and SchulPilot SSO tests
+        run: node tools/sso-test.mjs

@@ -395,7 +395,7 @@ async function run(viewport, tag) {
   await page.goto(base + '/#menu');
   await page.waitForSelector('.hero .acct');
   const ab = await page.evaluate(() => { const r = document.querySelector('.hero .acct').getBoundingClientRect(), h = document.querySelector('.hero h1').getBoundingClientRect(); return { t: document.querySelector('.hero .acct').innerText, fits: r.left >= 0 && r.right <= innerWidth, free: !(r.bottom > h.top && r.left < h.right && r.right > h.left) }; });
-  ok(ab.t.includes('Konto erstellen') && ab.fits && ab.free, 'Startseite: Konto-Knopf in der Ecke, überdeckt nichts');
+  ok(ab.t.includes('Anmelden') && ab.t.includes('SchulPilot') && ab.fits && ab.free, 'Startseite: Konto-Knopf in der Ecke, überdeckt nichts');
   await page.click('.hero .acct');
   await page.waitForSelector('.acc .panel.warn');
   ok(page.url().endsWith('#konto') && (await page.locator('.acc .panel.warn').innerText()).includes('nicht erreichbar'), 'Konto ohne Server: verständlicher Hinweis');
