@@ -210,9 +210,10 @@ class Hub {
       if (!id) return J({ err: 'Ungültige SchulPilot-ID.' }, 400);
       let k = await S.get('sp:' + id), a = k ? await S.get('a:' + k) : null;
       if (!a) {
-        const suffix = (await sha(id)).slice(0, 10).toUpperCase();
-        let u = 'SP_' + suffix;
-        while (await S.get('a:' + u.toLowerCase())) u = 'SP_' + randHex(5).toUpperCase();
+        const suffix = (await sha(id)).slice(0, 4).toUpperCase();
+        const base = String(d.name || '').replace(/[^A-Za-z0-9ÄÖÜäöüß]/g, '').slice(0, 8) || 'SchulPilot';
+        let u = base + '_' + suffix;
+        while (await S.get('a:' + u.toLowerCase())) u = base.slice(0, 6) + '_' + randHex(3).toUpperCase();
         k = u.toLowerCase();
         const T = await this.mkTok(), uid = randHex(12);
         a = { u, h: '', rh: '', uid, c: Date.now(), tk: [], provider: 'schoolpilot', externalId: id, displayName: display };
