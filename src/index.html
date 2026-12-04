@@ -2760,7 +2760,7 @@ function pgAcct(arg){
    login:`<label for="au">Benutzername</label><input id="au" autocomplete="username" maxlength="16" required autocapitalize="off" spellcheck="false">
     ${pw('ap','current-password','Passwort')}
     <p class="note">Dein Fortschritt auf diesem Gerät wird mit dem Konto zusammengeführt – es zählt jeweils der bessere Wert.</p>
-    <button class="btn pri">Anmelden</button>`,
+    <button class="btn pri">Anmelden</button><button type="button" class="btn" id="schoolpilot-login">Mit SchulPilot anmelden</button>`,
    reset:`<p class="mut small">Mit dem Wiederherstellungscode, den du beim Erstellen des Kontos bekommen hast, setzt du ein neues Passwort. Danach bekommst du einen neuen Code.</p>
     <label for="au">Benutzername</label><input id="au" autocomplete="username" maxlength="16" required autocapitalize="off" spellcheck="false">
     <label for="ac">Wiederherstellungscode</label><input id="ac" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="24" placeholder="XXXX-XXXX-XXXX-XXXX" required>
@@ -2771,6 +2771,7 @@ function pgAcct(arg){
    <form class="af" id="af" novalidate>${F[tab]}<p class="aerr" id="aerr" role="alert"></p></form></div>${PERKS}</div>`;
   q('.atabs').onclick=e=>{const b=e.target.closest('[data-t]');if(!b)return;tab=b.dataset.t;out();const i=q('#au');if(i)i.focus()};
   const f=q('#af'),au=q('#au'),ap=q('#ap'),ap2=q('#ap2'),btn=$('.pri',f),lbl=btn.textContent;
+  const schoolPilotLogin=q('#schoolpilot-login');if(schoolPilotLogin)schoolPilotLogin.onclick=()=>{location.href='/api/sso/start'};
   for(const i of f.querySelectorAll('input'))i.addEventListener('input',()=>{i.removeAttribute('aria-invalid');err()});
   const bad=(i,t)=>{i.setAttribute('aria-invalid','true');i.focus();err(t);return true};
   if(tab==='neu'){
