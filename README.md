@@ -24,6 +24,7 @@ Ohne Konto bleiben Fortschritt, Rekorde und Spielgeld im `localStorage` des Ger�
 | `tools/build.mjs` | Baut alles zu **einer** Datei: `dist/worker.js` |
 | `tools/smoke-test.mjs` | Startet den Worker lokal und spielt alle Spiele automatisch an |
 | `tools/sso-test.mjs` | Prüft Konten, Umbenennen und die SchulPilot-Anmeldung mit nachgebautem Speicher (ohne Cloudflare) |
+| `schulpilot-sso/` | Gegenstelle für den SchulPilot-Worker (hs.fcerny.dev) samt Einbau-Anleitung – ohne sie meldet SchulPilot „Nicht gefunden“ |
 | `wrangler.toml` | Worker-Name und die beiden Durable-Object-Bindungen |
 | `original/worker.js` | Der Worker vor der Überarbeitung (Stand 26.11.2026) zum Zurückrollen |
 
